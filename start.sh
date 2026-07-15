@@ -26,10 +26,9 @@ echo "════════════════════════�
 echo "  DIS Gateway  →  http://localhost:$APP_PORT"
 echo "══════════════════════════════════════════════════════"
 echo ""
-echo "  From gateway:  Depot Login  OR  Admin Login"
 echo "══════════════════════════════════════════════════════"
 echo ""
 echo "Press Ctrl+C to stop."
 
 trap "kill $APP_PID 2>/dev/null; exit 0" SIGINT SIGTERM
-wait
+wait.
