@@ -1,0 +1,14 @@
+# EMAMI DISPATCH INTELLIGENCE SYSTEM — Python dependencies
+# Install: pip install -r requirements.txt
+
+# ── Streamlit UI ───────────────────────────────────────────────────────────
+streamlit==1.35.0
+plotly==5.22.0
+pandas==2.2.2
+openpyxl==3.1.4
+
+# ── HTTP client (SAP OData) ────────────────────────────────────────────────
+requests==2.32.3
+
+# ── Utilities ─────────────────────────────────────────────────────────────
+pytz==2024.1

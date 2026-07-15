@@ -1,0 +1,33 @@
+# ── Credentials & secrets ──────────────────────────────
+.env
+serviceAccountKey.json
+serviceAccountKeyDisabled.json
+*.json.bak
+
+# ── Python ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# ── IDE ────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ── Claude Code ────────────────────────────────────────
+.claude/
+
+# ── OS ─────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Logs & temp ────────────────────────────────────────
+*.log
+*.tmp
