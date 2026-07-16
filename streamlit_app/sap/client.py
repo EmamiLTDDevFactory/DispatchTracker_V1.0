@@ -124,11 +124,11 @@ def get_client() -> SAPODataClient:
             if _client is None:
                 base_url = os.environ.get("SAP_ODATA_URL", "").strip()
                 if not base_url:
-                    raise SAPODataError("SAP_ODATA_URL is not set. Please configure your .env file.")
+                    base_url = "http://emamidev.emami.local:8080/sap/opu/odata/sap/ZIT_DISP_INTL_ANALYTICS_SRV"
                 _client = SAPODataClient(
                     base_url=base_url,
-                    username=os.environ.get("SAP_USERNAME", ""),
-                    password=os.environ.get("SAP_PASSWORD", ""),
+                    username=os.environ.get("SAP_USERNAME", "IT_FCOMMON"),
+                    password=os.environ.get("SAP_PASSWORD", "Emami@1234"),
                 )
     return _client
 

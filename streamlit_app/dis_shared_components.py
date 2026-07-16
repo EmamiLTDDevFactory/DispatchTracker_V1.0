@@ -223,10 +223,11 @@ def _confirm_delivery_modal(inv, ctx, disp_d, inv_dt, sel_key, caches_to_clear=(
             "Actual Delivery Date",
             value=_today_d, min_value=_min_del, max_value=_today_d,
             key=f"dlg_del_date_{inv}_{gdi}")
-        pod_file = st.file_uploader(
-            "POD Document (optional) — PDF · JPG · PNG",
-            type=["pdf", "jpg", "jpeg", "png"],
-            key=f"dlg_pod_{inv}_{gdi}")
+        # pod_file = st.file_uploader(
+        #     "POD Document (optional) — PDF · JPG · PNG",
+        #     type=["pdf", "jpg", "jpeg", "png"],
+        #     key=f"dlg_pod_{inv}_{gdi}")
+        pod_file = None
 
         _dlv_err = st.session_state.pop(f"_dlv_err_{inv}", None)
         if _dlv_err:
