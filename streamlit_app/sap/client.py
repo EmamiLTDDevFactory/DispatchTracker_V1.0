@@ -14,7 +14,9 @@ ENTITY = {
     "invoice_comp": "InvoiceCompSet",
     "invoice_ret":  "InvoiceRetSet",
     "invoice_canc": "InvoiceCanSet",
-    "depot":       "DepotSet"
+    "depot":       "DepotSet",
+    "transport":   "TransportSet",
+    "credit":      "CreditSet",
 }
 
 

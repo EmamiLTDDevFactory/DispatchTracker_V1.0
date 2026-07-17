@@ -31,11 +31,13 @@ emami_dis_dispatch/
 │       ├── client.py               SAP OData HTTP client (CSRF, auth, retry)
 │       ├── auth.py                 OTP login — OtpGenSet + LoginSet
 │       ├── invoices.py             InvoiceSet — read, update, bulk create
-│       ├── invoices_pend.py        InvoicePendSet — pending invoices
+│       ├── invoices_pend.py        InvoicePendSet — pending invoices (division, distance_km)
 │       ├── invoices_disp.py        InvoiceDispSet — dispatch records
-│       ├── invoices_comp.py        InvoiceCompSet — completed deliveries
+│       ├── invoices_comp.py        InvoiceCompSet — completed deliveries (total_delay computed)
 │       ├── invoices_ret.py         InvoiceRetSet — returned invoices
-│       └── invoices_canc.py        InvoiceCancSet — cancelled invoices
+│       ├── invoices_canc.py        InvoiceCanSet — cancelled invoices
+│       ├── transport.py            TransportSet — transporter list by route code
+│       └── credit.py               CreditSet — credit note → RetVal lookup
 ├── .streamlit/
 │   └── config.toml                 Streamlit theme config
 ├── requirements.txt
@@ -83,7 +85,7 @@ streamlit run streamlit_app/app.py
 
 | Service     | URL                    |
 |-------------|------------------------|
-| DIS Gateway | http://localhost:8501  |
+| DIS Gateway | http://localhost:8500  |
 
 ---
 
@@ -124,15 +126,31 @@ Both roles share the same panel (`main_panel.py`). Role determines visibility an
 
 ## Panel Overview
 
-| Tab           | Depot (D)                                      | HQ (H)                                  |
-|---------------|------------------------------------------------|-----------------------------------------|
-| **Dashboard** | KPI cards, charts, business insights           | Same + depot-wise breakdown and charts  |
-| **Pending**   | View and dispatch invoices                     | Read-only                               |
-| **Dispatched**| Mark delivered, return, or cancel              | Read-only with depot filter             |
-| **Completed** | View delivered invoices, upload/view POD       | Read-only with depot filter             |
-| **Returned**  | View return log                                | Read-only with depot filter             |
-| **Cancelled** | View cancelled invoices                        | Read-only with depot filter             |
-| **Reports**   | Filter, search, export Excel across all statuses | Same + depot filter                   |
+| Tab           | Depot (D)                                                   | HQ (H)                                          |
+|---------------|-------------------------------------------------------------|-------------------------------------------------|
+| **Dashboard** | 12 KPI cards, charts, business insights, SLA analysis       | Same + depot-wise table, top towns/customers    |
+| **Pending**   | View and dispatch invoices (division, distance shown)       | Read-only with depot filter                     |
+| **Dispatched**| Mark delivered, return, or cancel                           | Read-only with depot filter                     |
+| **Completed** | Expanded card view, upload/view POD, initiate return        | Full-width expanded card (8 columns)            |
+| **Returned**  | View return log with credit note & RetVal                   | Read-only with depot filter                     |
+| **Cancelled** | View cancelled invoices                                     | Read-only with depot filter                     |
+| **Reports**   | Filter, search, export Excel — division & distance in all   | Same + depot filter                             |
+
+### Dashboard KPIs (3 rows × 4)
+
+| Row | Cards |
+|-----|-------|
+| 1 | Total Invoices · Pending · Dispatched · Delivered |
+| 2 | Returned · Cancelled · Total GSV · Total Cases |
+| 3 | On-Time % · Avg Delay · Return Rate · Cancel Rate |
+
+### Dashboard — HQ Analytics
+
+- **Business Insights:** Best Depot · Highest GSV Customer · Highest Volume Town · Worst Depot
+- **SLA Analysis:** Best vs Worst Depots by avg delay · Orders vs SLA Breach Severity · Delay Severity table
+- **Depot-wise Best & Worst Transporter:** ranked by on-time %, tiebreak by avg delay
+- **Depot Overview table:** per-depot counts (Pending/Dispatched/Completed/Returned/Cancelled), GSV, Cases
+- **Charts:** Top Towns · Top Customers
 
 ---
 
@@ -140,17 +158,28 @@ Both roles share the same panel (`main_panel.py`). Role determines visibility an
 
 All data flows through SAP OData service `ZIT_DISP_INTL_ANALYTICS_SRV`.
 
-| Entity Set       | Purpose                                              |
-|------------------|------------------------------------------------------|
-| `OtpGenSet`      | Trigger OTP email                                    |
-| `LoginSet`       | Authenticate; returns KPI counts and invoice list    |
-| `InvoiceSet`     | Read all invoices, update, bulk create               |
-| `InvoicePendSet` | Pending invoices tab                                 |
-| `InvoiceDispSet` | Dispatched invoices tab (includes EDD from SAP)      |
-| `InvoiceCompSet` | Completed deliveries tab (includes EDD from SAP)     |
-| `InvoiceRetSet`  | Returned invoices tab                                |
-| `InvoiceCancSet` | Cancelled invoices tab                               |
-| `DepotSet`       | Depot lookup                                         |
+| Entity Set       | Purpose                                                         |
+|------------------|-----------------------------------------------------------------|
+| `OtpGenSet`      | Trigger OTP email                                               |
+| `LoginSet`       | Authenticate; returns KPI counts and invoice list               |
+| `InvoiceSet`     | Read all invoices, update, bulk create                          |
+| `InvoicePendSet` | Pending invoices — includes `Spart` (division), `Distz` (km)   |
+| `InvoiceDispSet` | Dispatched invoices — includes EDD, LR No, vehicle info         |
+| `InvoiceCompSet` | Completed deliveries — `total_delay` computed from EDD vs actual|
+| `InvoiceRetSet`  | Returned invoices — receiving date, cancel reason               |
+| `InvoiceCanSet`  | Cancelled invoices — cancel date, cancel reason                 |
+| `DepotSet`       | Depot lookup                                                    |
+| `TransportSet`   | Transporter list filtered by route code                         |
+| `CreditSet`      | Credit note → RetVal lookup (key: `CreditNote`)                 |
+
+### Key Computed Fields
+
+| Field | Source | Logic |
+|-------|--------|-------|
+| `total_delay` | `InvoiceCompSet` | `actual_delivery_date − edd` in days (0 if either missing) |
+| `_edd` | `InvoiceDispSet` / `InvoiceCompSet` | EDD from SAP, colour-coded red/amber/green |
+| `division` | `InvoicePendSet` | SAP field `Spart` |
+| `distance_km` | `InvoicePendSet` | SAP field `Distz` |
 
 ---
 
@@ -166,13 +195,17 @@ Dashboard load
         ├── InvoiceDispSet  → disp_cache
         ├── InvoiceCompSet  → comp_cache
         ├── InvoiceRetSet   → ret_cache
-        └── InvoiceCancSet  → canc_cache
+        └── InvoiceCanSet   → canc_cache
 
 Actions (Depot role only)
-    ├── Dispatch  → POST InvoiceDispSet
-    ├── Deliver   → POST InvoiceCompSet
-    ├── Return    → POST InvoiceRetSet
-    └── Cancel    → POST InvoiceCancSet
+    ├── Dispatch  → POST InvoiceDispSet  (LR No, vehicle, transporter, EDD)
+    ├── Deliver   → POST InvoiceCompSet  (actual delivery date)
+    ├── Return    → POST InvoiceRetSet   (credit note, RetVal, return type)
+    └── Cancel    → POST InvoiceCanSet   (cancel reason, cancel date)
+
+Lookups
+    ├── Transporter list  → GET TransportSet?$filter=Route eq '...'
+    └── RetVal            → GET CreditSet(CreditNote='...')
 ```
 
 ---

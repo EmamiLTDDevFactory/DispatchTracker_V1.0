@@ -53,11 +53,13 @@ def normalize(raw: dict) -> CompletedInvoice:
     c.transporter          = (raw.get("Transporter") or raw.get("Tdname") or
                                raw.get("CarrName") or raw.get("Lifex") or raw.get("ForwardAgent") or "")
     c.agreed_tat           = int(float(raw.get("AgreedTat") or 0))
-    c.total_delay          = int(float(raw.get("TotalDelay") or 0))
     c.edd                  = _date(raw.get("Edd"))
+    if c.actual_delivery_date and c.edd:
+        c.total_delay = (c.actual_delivery_date - c.edd).days
+    else:
+        c.total_delay = 0
     c.status               = raw.get("Status", "") or "Completed"
     return c
-
 
 
 def _odata_date(val) -> str:

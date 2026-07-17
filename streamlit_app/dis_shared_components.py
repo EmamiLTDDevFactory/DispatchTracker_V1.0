@@ -102,6 +102,14 @@ def _kpi(icon, label, val, color="#1E3A7B", sub=""):
         f'{sub_html}</div></div>'
     )
 
+def _inv_total_for_depot(depot):
+    t = 0
+    for _k in ["pend_cache", "disp_cache", "comp_cache", "ret_cache", "canc_cache"]:
+        _v = st.session_state.get(_k)
+        if _v is None: continue
+        t += len(_v[_v["depot"].fillna("") == depot]) if depot != "All Depots" and "depot" in _v.columns else len(_v)
+    return t
+
 def _sec(title, subtitle=""):
     sub_html = f'<span style="font-size:10px;color:#94A3B8;margin-left:4px;">{subtitle}</span>' if subtitle else ""
     st.markdown(
@@ -281,6 +289,80 @@ def _confirm_delivery_modal(inv, ctx, disp_d, inv_dt, sel_key, caches_to_clear=(
         st.rerun()
 
 
+def _dispatch_cancel_modal(inv, ctx, disp_d, sel_key, gdi=0, deselect_keys=()):
+    """Cancel popup for dispatched invoices — cancel date range: dispatch_date → today."""
+    _today_d  = datetime.date.today()
+    _min_canc = disp_d or _today_d
+    uid = "dcanc_" + str(inv).replace("/", "_").replace(" ", "_").replace("-", "_") + f"_{gdi}"
+
+    st.markdown(_modal_css(uid, "520px"), unsafe_allow_html=True)
+    with st.form(key=f"dlg_cancform_{inv}_{gdi}", clear_on_submit=False):
+        st.markdown(
+            f'<div class="mi_{uid}"></div>'
+            f'<div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">'
+            f'<div style="background:#FEF2F2;border-radius:8px;width:38px;height:38px;flex-shrink:0;'
+            f'display:flex;align-items:center;justify-content:center;font-size:20px;">✕</div>'
+            f'<div><div style="font-size:16px;font-weight:800;color:#B91C1C;">Cancel Invoice</div>'
+            f'<div style="font-size:11px;color:#6B7280;">Invoice · {inv}</div>'
+            f'</div></div>'
+            f'<div style="height:1px;background:#E5E7EB;margin:14px 0 16px;"></div>',
+            unsafe_allow_html=True)
+
+        can_dt = st.date_input(
+            "Cancel Date ✶",
+            value=_today_d, min_value=_min_canc, max_value=_today_d,
+            key=f"dlg_canc_date_{inv}_{gdi}")
+        can_rsn = st.text_area(
+            "Reason ✶", placeholder="Enter reason for cancelling…",
+            height=90, key=f"dlg_canc_rsn_{inv}_{gdi}")
+
+        _canc_err = st.session_state.pop(f"_canc_err_{inv}", None)
+        if _canc_err:
+            st.error(_canc_err)
+
+        st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+        _c1, _c2 = st.columns(2)
+        with _c1:
+            _close_btn = st.form_submit_button("✕ Close", use_container_width=True)
+        with _c2:
+            _save_btn = st.form_submit_button("💾 Save", type="primary", use_container_width=True)
+
+    if _close_btn:
+        st.session_state[f"dp_canc_{inv}"] = False
+        if sel_key:
+            st.session_state[sel_key] = None
+        for _dk in deselect_keys:
+            st.session_state[_dk] = None
+        st.rerun()
+    if _save_btn:
+        _crsn = st.session_state.get(f"dlg_canc_rsn_{inv}_{gdi}", "").strip()
+        if not _crsn:
+            st.session_state[f"_canc_err_{inv}"] = "Please enter a reason."
+            st.rerun()
+        _cdt = st.session_state.get(f"dlg_canc_date_{inv}_{gdi}", _today_d)
+        res = ctx.PATCH(f"/invoices/{inv}", {
+            "status":        "Cancelled",
+            "cancel_date":   (_cdt.isoformat() if hasattr(_cdt, "isoformat") else str(_cdt)),
+            "cancel_reason": _crsn,
+        })
+        st.session_state[f"dp_canc_{inv}"] = False
+        if sel_key:
+            st.session_state[sel_key] = None
+        for _dk in deselect_keys:
+            st.session_state[_dk] = None
+        st.session_state["disp_cache"] = None
+        st.session_state["canc_cache"] = None
+        if res and res.get("success"):
+            st.session_state["msg"]      = f"✕ {inv} cancelled"
+            st.session_state["msg_type"] = "success"
+        else:
+            _err = (res or {}).get("error", "")
+            st.session_state["msg"]      = (f"⚠️ {inv}: {_err}" if _err
+                                            else f"⚠️ {inv} — SAP returned an error; please verify the cancellation was recorded.")
+            st.session_state["msg_type"] = "warning"
+        st.rerun()
+
+
 def _pod_view_simple(inv_no, pod_rec, modal_key):
     """POD preview popup — st.form wrapper so _modal_css overlay activates."""
     _sk          = str(inv_no).replace(".", "_").replace("/", "_").replace(" ", "_").replace("-", "_")
@@ -377,22 +459,31 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
 
     def _pcnt(p):
         """Return invoice count for a given period label (no Custom)."""
-        if df.empty: return 0
         _dc = "invoice_date"
+        # Build combined df from all status caches for accurate total count
+        _all_parts = []
+        for _ck in ("pend_cache", "disp_cache", "comp_cache", "ret_cache", "canc_cache"):
+            _sc = st.session_state.get(_ck)
+            if _sc is not None and not (hasattr(_sc, "empty") and _sc.empty):
+                _all_parts.append(_sc)
+        _src = pd.concat(_all_parts, ignore_index=True, sort=False) if _all_parts else df
+        if "invoice_no" in _src.columns:
+            _src = _src.drop_duplicates(subset=["invoice_no"])
+        if _src.empty: return 0
         try:
-            if p == "All Time":   return len(df)
-            if p == "Today":      return int(df[_dc].apply(lambda x: _to_date(x) == today).sum())
+            if p == "All Time":   return len(_src)
+            if p == "Today":      return int(_src[_dc].apply(lambda x: _to_date(x) == today).sum())
             if p == "Yesterday":
                 _yd = today - datetime.timedelta(1)
-                return int(df[_dc].apply(lambda x: _to_date(x) == _yd).sum())
+                return int(_src[_dc].apply(lambda x: _to_date(x) == _yd).sum())
             if p == "Last 7 Days":
                 _c7 = today - datetime.timedelta(7)
-                return int(df[_dc].apply(lambda x: _to_date(x) is not None and _to_date(x) >= _c7).sum())
+                return int(_src[_dc].apply(lambda x: _to_date(x) is not None and _to_date(x) >= _c7).sum())
             if p == "Last 30 Days":
                 _c30 = today - datetime.timedelta(30)
-                return int(df[_dc].apply(lambda x: _to_date(x) is not None and _to_date(x) >= _c30).sum())
+                return int(_src[_dc].apply(lambda x: _to_date(x) is not None and _to_date(x) >= _c30).sum())
             if p == "This Month":
-                return int(df[_dc].apply(
+                return int(_src[_dc].apply(
                     lambda x: _to_date(x) is not None and _to_date(x).month == today.month
                     and _to_date(x).year == today.year).sum())
         except Exception:
@@ -458,13 +549,19 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
     cases = _sum_across_caches("no_of_cases")
     _comp_c = st.session_state.get("comp_cache")
     if _comp_c is not None and not (hasattr(_comp_c, "empty") and _comp_c.empty) and "total_delay" in _comp_c.columns:
-        ont  = int(_comp_c["total_delay"].fillna(0).eq(0).sum())
-        otp  = ont / max(len(_comp_c), 1) * 100
-        avgd = float(_comp_c["total_delay"].fillna(0).mean())
+        _dl_s = _comp_c["total_delay"].fillna(0)
+        ont   = int((_dl_s <= 0).sum())
+        otp   = ont / max(len(_comp_c), 1) * 100
+        avgd  = float(_dl_s.mean())
+        _comp_n_for_ot = len(_comp_c)
+    elif not df_c.empty and "total_delay" in df_c.columns:
+        _dl_s = df_c["total_delay"].fillna(0)
+        ont   = int((_dl_s <= 0).sum())
+        otp   = ont / max(len(df_c), 1) * 100
+        avgd  = float(_dl_s.mean())
+        _comp_n_for_ot = len(df_c)
     else:
-        ont  = int(df_c["total_delay"].fillna(0).eq(0).sum()) if not df_c.empty else 0
-        otp  = ont / max(len(df_c), 1) * 100
-        avgd = float(df_c["total_delay"].fillna(0).mean()) if not df_c.empty else 0.0
+        ont = 0; otp = 0.0; avgd = 0.0; _comp_n_for_ot = 0
 
     _kpi_src = sap_kpi or {}
     _cc      = cache_counts or {}
@@ -500,11 +597,22 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
     r1c[3].markdown(_kpi("✅", "Delivered",        _comp_n,  "#16A34A", "completed"),         unsafe_allow_html=True)
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
 
+    _otp_clr  = "#16A34A" if otp >= 80 else ("#D97706" if otp >= 50 else "#DC2626")
+    _avgd_lbl = "On-time" if avgd <= 0 else f"+{avgd:.1f}d avg"
+    _avgd_clr = "#16A34A" if avgd <= 0 else ("#D97706" if avgd <= 1 else "#DC2626")
+
     r2c = st.columns(4, gap="small")
-    r2c[0].markdown(_kpi("↩", "Returned",  _ret_n,         "#7C3AED"),                unsafe_allow_html=True)
-    r2c[1].markdown(_kpi("✕", "Cancelled", _canc_n,         "#DC2626"),                unsafe_allow_html=True)
-    r2c[2].markdown(_kpi("💰", "Total GSV", _gsv_fmt(gsv),  "#F57F17", "invoice value"), unsafe_allow_html=True)
-    r2c[3].markdown(_kpi("📦", "Total Cases", f"{cases:.0f}", "#546E7A"),              unsafe_allow_html=True)
+    r2c[0].markdown(_kpi("↩", "Returned",    _ret_n,                    "#7C3AED"),                  unsafe_allow_html=True)
+    r2c[1].markdown(_kpi("✕", "Cancelled",   _canc_n,                   "#DC2626"),                  unsafe_allow_html=True)
+    r2c[2].markdown(_kpi("💰", "Total GSV",   _gsv_fmt(gsv),             "#F57F17", "invoice value"), unsafe_allow_html=True)
+    r2c[3].markdown(_kpi("📦", "Total Cases", f"{cases:.0f}",            "#546E7A"),                  unsafe_allow_html=True)
+    st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+
+    r3c = st.columns(4, gap="small")
+    r3c[0].markdown(_kpi("🎯", "On-Time %",   f"{otp:.1f}%",             _otp_clr,  f"{ont} of {_comp_n_for_ot} delivered"), unsafe_allow_html=True)
+    r3c[1].markdown(_kpi("⏱", "Avg Delay",   _avgd_lbl if avgd <= 0 else f"{avgd:.2f} Days", _avgd_clr, "vs expected delivery"), unsafe_allow_html=True)
+    r3c[2].markdown(_kpi("↩", "Return Rate", f"{int(_ret_n)/max(int(_total_n),1)*100:.1f}%" if _ret_n.isdigit() and _total_n.isdigit() else "—", "#7C3AED", f"{_ret_n} returns"), unsafe_allow_html=True)
+    r3c[3].markdown(_kpi("✕", "Cancel Rate", f"{int(_canc_n)/max(int(_total_n),1)*100:.1f}%" if _canc_n.isdigit() and _total_n.isdigit() else "—", "#DC2626", f"{_canc_n} cancelled"), unsafe_allow_html=True)
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
 
     if d.empty:
@@ -529,6 +637,24 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
     else:
         _cd = d
 
+    # Apply same period filter to combined cache data so Business Insights matches selected period
+    if not _cd.empty and "invoice_date" in _cd.columns and period != "All Time":
+        _cd_dc = "invoice_date"
+        if period == "Today":
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: _to_date(x) == today)]
+        elif period == "Yesterday":
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: _to_date(x) == today - datetime.timedelta(1))]
+        elif period == "Last 7 Days":
+            _c7 = today - datetime.timedelta(7)
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: (_to_date(x) or datetime.date(2000, 1, 1)) >= _c7)]
+        elif period == "Last 30 Days":
+            _c30 = today - datetime.timedelta(30)
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: (_to_date(x) or datetime.date(2000, 1, 1)) >= _c30)]
+        elif period == "This Month":
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: getattr(_to_date(x) or datetime.date(2000, 1, 1), "month", 0) == today.month)]
+        elif period == "Custom" and fd2 and td2:
+            _cd = _cd[_cd[_cd_dc].apply(lambda x: fd2 <= (_to_date(x) or datetime.date(2000, 1, 1)) <= td2)]
+
     _cd_gsv   = float(_cd["invoice_value"].fillna(0).sum()) if not _cd.empty and "invoice_value" in _cd.columns else gsv
     _cd_cases = float(_cd["no_of_cases"].fillna(0).sum())   if not _cd.empty and "no_of_cases"   in _cd.columns else cases
 
@@ -544,16 +670,31 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
         _tw = _cd["town"].dropna().replace("", pd.NA).dropna().value_counts()
         if not _tw.empty: _top_town = str(_tw.index[0])[:24]; _top_town_cnt = int(_tw.iloc[0])
 
-    _total_inv = int(_total_n) if _total_n.isdigit() else len(_cd)
+    # Best / Worst Depot from completed invoices (on-time %)
+    _best_dep = _worst_dep = "—"; _best_dep_pct = _worst_dep_pct = 0.0
+    _bi_comp = _status_cache.get("Completed")
+    if _bi_comp is not None and not _bi_comp.empty and "depot" in _bi_comp.columns and "total_delay" in _bi_comp.columns:
+        _bi_grp = _bi_comp.groupby("depot")["total_delay"].agg(
+            total="count", on_time=lambda x: (x.fillna(0) <= 0).sum()
+        ).reset_index()
+        _bi_grp["ot_pct"] = _bi_grp["on_time"] / _bi_grp["total"].clip(lower=1) * 100
+        if not _bi_grp.empty:
+            _bi_best  = _bi_grp.loc[_bi_grp["ot_pct"].idxmax()]
+            _bi_worst = _bi_grp.loc[_bi_grp["ot_pct"].idxmin()]
+            _best_dep     = str(_bi_best["depot"])
+            _best_dep_pct = float(_bi_best["ot_pct"])
+            _worst_dep     = str(_bi_worst["depot"])
+            _worst_dep_pct = float(_bi_worst["ot_pct"])
+
     ic1, ic2, ic3, ic4 = st.columns(4)
-    for _col, (lbl, val, sub) in zip([ic1, ic2, ic3, ic4], [
-        ("Top Transporter",      _top_trans, f"{_top_trans_cnt} shipments"),
-        ("Highest GSV Customer", _top_cust,  _finr(_top_cust_gsv)),
-        ("Highest Volume Town",  _top_town,  f"{_top_town_cnt} invoices"),
-        ("Avg Invoice Value",    _finr(_cd_gsv / max(_total_inv, 1)), f"{_total_inv} invoices"),
+    for _col, (lbl, val, sub, clr) in zip([ic1, ic2, ic3, ic4], [
+        ("Best Depot",           _best_dep,  f"{_best_dep_pct:.1f}% on-time",  "#16A34A"),
+        ("Highest GSV Customer", _top_cust,  _finr(_top_cust_gsv),             "#1E3A7B"),
+        ("Highest Volume Town",  _top_town,  f"{_top_town_cnt} invoices",      "#1a7a7a"),
+        ("Worst Depot",          _worst_dep, f"{_worst_dep_pct:.1f}% on-time", "#DC2626"),
     ]):
         _col.markdown(
-            f'<div style="background:#fff;border:1px solid #E2E8F0;border-radius:8px;padding:10px 13px;">'
+            f'<div style="background:#fff;border:1px solid #E2E8F0;border-radius:8px;padding:10px 13px;border-left:3px solid {clr};">'
             f'<div style="font-size:8.5px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:.1em;margin-bottom:4px;">{lbl}</div>'
             f'<div style="font-size:13px;font-weight:700;color:#0F172A;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{val}</div>'
             f'<div style="font-size:9px;color:#94A3B8;margin-top:2px;">{sub}</div>'
@@ -617,38 +758,315 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
             st.plotly_chart(fig2, use_container_width=True, config=CHART_CFG)
 
     st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
-    ch3, ch4 = st.columns(2, gap="small")
 
-    with ch3:
-        if "town" in _cd.columns:
-            tc = _cd["town"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
-            if not tc.empty:
-                tc.columns = ["t", "n"]; tc = tc.sort_values("n")
-                fig3 = go.Figure(go.Bar(x=tc["n"], y=tc["t"], orientation="h",
-                    marker=dict(color="#1E3A7B"), opacity=0.82,
-                    text=tc["n"], textposition="outside",
-                    textfont=dict(size=10, color="#374151"), cliponaxis=False))
-                lay3 = _chart_layout(270)
-                lay3.update({"title": {"text": "Top Towns", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
-                             "margin": {"t": 32, "b": 16, "l": 120, "r": 40}})
-                fig3.update_layout(**lay3); fig3.update_xaxes(visible=False)
-                st.plotly_chart(fig3, use_container_width=True, config=CHART_CFG)
+    if not read_only:
+        ch3, ch4 = st.columns(2, gap="small")
 
-    with ch4:
-        if "customer_name" in _cd.columns:
-            cc = _cd["customer_name"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
-            if not cc.empty:
-                cc.columns = ["c", "n"]; cc = cc.sort_values("n")
-                cc["c"] = cc["c"].apply(lambda x: str(x)[:22])
-                fig4 = go.Figure(go.Bar(x=cc["n"], y=cc["c"], orientation="h",
-                    marker=dict(color="#1a7a7a"), opacity=0.82,
-                    text=cc["n"], textposition="outside",
-                    textfont=dict(size=10, color="#374151"), cliponaxis=False))
-                lay4 = _chart_layout(270)
-                lay4.update({"title": {"text": "Top Customers", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
-                             "margin": {"t": 32, "b": 16, "l": 140, "r": 40}})
-                fig4.update_layout(**lay4); fig4.update_xaxes(visible=False)
-                st.plotly_chart(fig4, use_container_width=True, config=CHART_CFG)
+        with ch3:
+            if "town" in _cd.columns:
+                tc = _cd["town"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
+                if not tc.empty:
+                    tc.columns = ["t", "n"]; tc = tc.sort_values("n")
+                    fig3 = go.Figure(go.Bar(x=tc["n"], y=tc["t"], orientation="h",
+                        marker=dict(color="#1E3A7B"), opacity=0.82,
+                        text=tc["n"], textposition="outside",
+                        textfont=dict(size=10, color="#374151"), cliponaxis=False))
+                    lay3 = _chart_layout(270)
+                    lay3.update({"title": {"text": "Top Towns", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                                 "margin": {"t": 32, "b": 16, "l": 120, "r": 40}})
+                    fig3.update_layout(**lay3); fig3.update_xaxes(visible=False)
+                    st.plotly_chart(fig3, use_container_width=True, config=CHART_CFG)
+
+        with ch4:
+            if "customer_name" in _cd.columns:
+                cc = _cd["customer_name"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
+                if not cc.empty:
+                    cc.columns = ["c", "n"]; cc = cc.sort_values("n")
+                    cc["c"] = cc["c"].apply(lambda x: str(x)[:22])
+                    fig4 = go.Figure(go.Bar(x=cc["n"], y=cc["c"], orientation="h",
+                        marker=dict(color="#1a7a7a"), opacity=0.82,
+                        text=cc["n"], textposition="outside",
+                        textfont=dict(size=10, color="#374151"), cliponaxis=False))
+                    lay4 = _chart_layout(270)
+                    lay4.update({"title": {"text": "Top Customers", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                                 "margin": {"t": 32, "b": 16, "l": 140, "r": 40}})
+                    fig4.update_layout(**lay4); fig4.update_xaxes(visible=False)
+                    st.plotly_chart(fig4, use_container_width=True, config=CHART_CFG)
+
+    else:
+        _comp_df = _status_cache.get("Completed")
+        if _comp_df is not None and not _comp_df.empty and "total_delay" in _comp_df.columns:
+            _dl = _comp_df["total_delay"].fillna(0)
+
+            # ── Step 1: Build SLA summary (analysis-first) ──────────────────
+            _sla_labels  = ["On Time / Early", "1 Day Beyond SLA", "2 Days Beyond SLA",
+                            "3 Days Beyond SLA", "4 Days Beyond SLA", "Above 4 Days Beyond SLA"]
+            _sla_masks   = [_dl <= 0, _dl == 1, _dl == 2, _dl == 3, _dl == 4, _dl >= 5]
+            _has_gsv     = "invoice_value" in _comp_df.columns
+            _sla_orders  = [int(m.sum()) for m in _sla_masks]
+            _sla_gsv     = [float(_comp_df.loc[m, "invoice_value"].fillna(0).sum())
+                            if _has_gsv else 0.0 for m in _sla_masks]
+            _total_orders = sum(_sla_orders) or 1
+            _total_gsv    = sum(_sla_gsv)    or 1
+            _sla_pct_ord  = [o / _total_orders * 100 for o in _sla_orders]
+            _sla_pct_gsv  = [g / _total_gsv  * 100 for g in _sla_gsv]
+
+            if any(o > 0 for o in _sla_orders):
+                # ── Step 2: Charts (derived from summary) ───────────────────
+                _ch3, _ch4 = st.columns(2, gap="small")
+
+                with _ch3:
+                    if (_comp_df is not None and not _comp_df.empty
+                            and "depot" in _comp_df.columns
+                            and "total_delay" in _comp_df.columns):
+                        _dp_grp = _comp_df.groupby("depot")
+                        _dp_rows = []
+                        for _dep, _grp in _dp_grp:
+                            _dl_vals  = _grp["total_delay"].fillna(0)
+                            _cnt      = len(_grp)
+                            _avg_dl   = float(_dl_vals.mean())
+                            _max_dl   = int(_dl_vals.max())
+                            _on_time  = int((_dl_vals <= 0).sum())
+                            _dp_rows.append({
+                                "depot":    _dep,
+                                "count":    _cnt,
+                                "avg":      _avg_dl,
+                                "max":      _max_dl,
+                                "on_time":  _on_time,
+                                "ot_pct":   _on_time / _cnt * 100,
+                                "bar_x":    max(0.0, _avg_dl),
+                            })
+                        _dp_df = (pd.DataFrame(_dp_rows)
+                                  .sort_values("avg", ascending=True)
+                                  .reset_index(drop=True))
+
+                        _n = len(_dp_df)
+                        _bar_h = max(270, _n * 42 + 80)
+
+                        # Gradient: index 0 (best/lowest) = green, index n-1 (worst) = red
+                        def _rank_color(i, n):
+                            if n <= 1:
+                                return "#16A34A"
+                            t = i / (n - 1)          # 0 = best (green), 1 = worst (red)
+                            if t < 0.33:
+                                r, g, b = (22 + int((234-22)*t/0.33),
+                                           163 - int((163-130)*t/0.33),
+                                           74  - int((74-12)*t/0.33))
+                            elif t < 0.66:
+                                s = (t - 0.33) / 0.33
+                                r, g, b = (234 + int((234-220)*s),
+                                           130 - int((130-88)*s),
+                                           12  + int((12-36)*s))
+                            else:
+                                s = (t - 0.66) / 0.34
+                                r, g, b = (220 + int((220-185)*s),
+                                           88  - int((88-28)*s),
+                                           36  - int((36-25)*s))
+                            return f"rgb({min(255,r)},{max(0,g)},{max(0,b)})"
+
+                        _dp_colors = [_rank_color(i, _n) for i in range(_n)]
+
+                        _bar_labels = [
+                            f"  Early ({abs(r.avg):.1f}d)" if r.avg < 0 else f"  {r.avg:.1f} Days"
+                            for r in _dp_df.itertuples()
+                        ]
+
+                        _cdata_bw = [
+                            [int(r.count), round(r.avg, 1), int(r.max), round(r.ot_pct, 1)]
+                            for r in _dp_df.itertuples()
+                        ]
+
+                        _max_bar = float(_dp_df["bar_x"].max()) or 1.0
+                        _fig_bw = go.Figure(go.Bar(
+                            x=_dp_df["bar_x"],
+                            y=_dp_df["depot"],
+                            orientation="h",
+                            marker=dict(color=_dp_colors,
+                                        line=dict(color="rgba(255,255,255,0.0)", width=0)),
+                            opacity=0.92,
+                            text=_bar_labels,
+                            textposition="outside",
+                            textfont=dict(size=10, color="#374151",
+                                          family="Inter,Arial,sans-serif"),
+                            cliponaxis=False,
+                            customdata=_cdata_bw,
+                            hovertemplate=(
+                                "<b>Depot: %{y}</b><br>"
+                                "──────────────────────<br>"
+                                "Delivered Orders   : %{customdata[0]}<br>"
+                                "Average Delay      : %{customdata[1]} Days<br>"
+                                "Maximum Delay      : %{customdata[2]} Days<br>"
+                                "On-Time Deliveries : %{customdata[3]:.1f}%"
+                                "<extra></extra>"
+                            ),
+                        ))
+
+                        _lay_bw = _chart_layout(_bar_h)
+                        _lay_bw.update({
+                            "title": {"text": "Best vs Worst Depots by Avg Delivery Delay",
+                                      "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                            "bargap": 0.32,
+                            "margin": {"t": 36, "b": 16, "l": 56, "r": 16},
+                            "xaxis": {"showgrid": False, "visible": False,
+                                      "range": [0, _max_bar * 1.55]},
+                            "yaxis": {"tickfont":  {"size": 11, "color": "#374151"},
+                                      "showgrid": False,
+                                      "categoryorder": "array",
+                                      "categoryarray": _dp_df["depot"].tolist()},
+                            "hoverlabel": {"bgcolor": "#1E293B", "font_color": "#F8FAFC",
+                                           "font_size": 11, "align": "left"},
+                            "annotations": [{
+                                "text": "Worst ← · · · · · · · → Best",
+                                "x": 0, "y": 1.0, "xref": "paper", "yref": "paper",
+                                "xanchor": "left", "yanchor": "bottom",
+                                "showarrow": False,
+                                "font": {"size": 9, "color": "#94A3B8"},
+                            }],
+                        })
+                        _fig_bw.update_layout(**_lay_bw)
+                        st.plotly_chart(_fig_bw, use_container_width=True, config=CHART_CFG)
+
+                with _ch4:
+                    _sla_bar_cats = ["On Time /\nEarly", "1 Day\nBeyond SLA", "2 Days\nBeyond SLA",
+                                     "3 Days\nBeyond SLA", "4 Days\nBeyond SLA", "Above 4 Days\nBeyond SLA"]
+                    _fig_sla = go.Figure(go.Bar(
+                        x=_sla_bar_cats, y=_sla_orders,
+                        marker=dict(color="#B91C1C"), opacity=0.88,
+                        text=[f"{o} ({p:.0f}%)" for o, p in zip(_sla_orders, _sla_pct_ord)],
+                        textposition="outside",
+                        textfont=dict(size=10, color="#374151"), cliponaxis=False))
+                    _lay_sla = _chart_layout(270)
+                    _lay_sla.update({
+                        "title": {"text": "Orders vs SLA Breach Severity",
+                                  "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                        "margin": {"t": 32, "b": 20, "l": 8, "r": 16},
+                        "xaxis": {"tickfont": {"size": 9, "color": "#374151"}, "tickangle": 0},
+                        "yaxis": {"title": {"text": "Orders", "font": {"size": 10, "color": "#94A3B8"}},
+                                  "showgrid": False, "tickfont": {"size": 10, "color": "#94A3B8"}},
+                        "bargap": 0.35,
+                    })
+                    _fig_sla.update_layout(**_lay_sla)
+                    st.plotly_chart(_fig_sla, use_container_width=True, config=CHART_CFG)
+
+                # ── Step 3: SLA Summary table ────────────────────────────────
+                st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
+                _th  = "padding:7px 14px;font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.07em;background:#F8FAFC;text-align:left;white-space:nowrap;border-bottom:2px solid #E2E8F0;"
+                _thr = "padding:7px 14px;font-size:9px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.07em;background:#F8FAFC;text-align:right;white-space:nowrap;border-bottom:2px solid #E2E8F0;"
+                _td  = "padding:6px 14px;font-size:12px;color:#0F172A;border-bottom:1px solid #F1F5F9;white-space:nowrap;"
+                _tdn = "padding:6px 14px;font-size:12px;font-weight:700;color:#1E3A7B;text-align:right;border-bottom:1px solid #F1F5F9;white-space:nowrap;"
+                _tdp = "padding:6px 14px;font-size:12px;color:#64748B;text-align:right;border-bottom:1px solid #F1F5F9;white-space:nowrap;"
+                _hdr = (f'<th style="{_th}">SLA Status</th>'
+                        f'<th style="{_thr}">Orders</th>'
+                        f'<th style="{_thr}">% of Orders</th>')
+                if _has_gsv:
+                    _hdr += (f'<th style="{_thr}">Invoice Value (₹)</th>'
+                             f'<th style="{_thr}">% of Value</th>')
+                _rows = ""
+                for i, lbl in enumerate(_sla_labels):
+                    _rows += f'<tr><td style="{_td}">{lbl}</td>'
+                    _rows += f'<td style="{_tdn}">{_sla_orders[i]}</td>'
+                    _rows += f'<td style="{_tdp}">{_sla_pct_ord[i]:.1f}%</td>'
+                    if _has_gsv:
+                        _rows += f'<td style="{_tdn}">{_finr(_sla_gsv[i])}</td>'
+                        _rows += f'<td style="{_tdp}">{_sla_pct_gsv[i]:.1f}%</td>'
+                    _rows += "</tr>"
+                _tot_gsv_str = f'<td style="{_tdn}">{_finr(_total_gsv * (_total_gsv != 1))}</td><td style="{_tdp}">100.0%</td>' if _has_gsv else ""
+                _rows += (f'<tr style="background:#F8FAFC;">'
+                          f'<td style="padding:6px 14px;font-size:12px;font-weight:700;color:#0F172A;border-top:2px solid #E2E8F0;">Total</td>'
+                          f'<td style="padding:6px 14px;font-size:12px;font-weight:700;color:#1E3A7B;text-align:right;border-top:2px solid #E2E8F0;">{sum(_sla_orders)}</td>'
+                          f'<td style="padding:6px 14px;font-size:12px;color:#64748B;text-align:right;border-top:2px solid #E2E8F0;">100.0%</td>'
+                          f'{_tot_gsv_str}</tr>')
+                st.markdown(
+                    f'<div style="background:#fff;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">'
+                    f'<div style="padding:10px 14px 4px;font-size:11px;font-weight:700;color:#1E3A7B;letter-spacing:.04em;">DELAY SEVERITY vs AGREED SLA</div>'
+                    f'<div style="overflow-x:auto;">'
+                    f'<table style="width:100%;border-collapse:collapse;font-family:Inter,sans-serif;">'
+                    f'<thead><tr>{_hdr}</tr></thead>'
+                    f'<tbody>{_rows}</tbody></table></div></div>',
+                    unsafe_allow_html=True)
+
+                # ── Depot-wise Best & Worst Transporter ─────────────────────
+                if (_comp_df is not None and not _comp_df.empty
+                        and "depot" in _comp_df.columns
+                        and "transporter" in _comp_df.columns
+                        and "total_delay" in _comp_df.columns):
+                    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+
+                    _tw_css_th  = ("padding:7px 14px;font-size:9px;font-weight:700;color:#475569;"
+                                   "text-transform:uppercase;letter-spacing:.07em;background:#F8FAFC;"
+                                   "white-space:nowrap;border-bottom:2px solid #E2E8F0;")
+                    _tw_css_dep = ("padding:6px 14px;font-size:12px;font-weight:700;color:#1E3A7B;"
+                                   "border-bottom:1px solid #F1F5F9;white-space:nowrap;")
+                    _tw_css_best= ("padding:6px 14px;font-size:12px;color:#16A34A;font-weight:600;"
+                                   "border-bottom:1px solid #F1F5F9;white-space:nowrap;")
+                    _tw_css_worst=("padding:6px 14px;font-size:12px;color:#DC2626;font-weight:600;"
+                                   "border-bottom:1px solid #F1F5F9;white-space:nowrap;")
+                    _tw_css_dly = ("padding:6px 14px;font-size:11px;color:#64748B;"
+                                   "border-bottom:1px solid #F1F5F9;white-space:nowrap;")
+
+                    _tw_hdr = (
+                        f'<th style="{_tw_css_th}">Depot</th>'
+                        f'<th style="{_tw_css_th}">Best Transporter</th>'
+                        f'<th style="{_tw_css_th}">Shipments</th>'
+                        f'<th style="{_tw_css_th}">On-Time %</th>'
+                        f'<th style="{_tw_css_th}">Avg Delay</th>'
+                        f'<th style="{_tw_css_th}">Worst Transporter</th>'
+                        f'<th style="{_tw_css_th}">Shipments</th>'
+                        f'<th style="{_tw_css_th}">On-Time %</th>'
+                        f'<th style="{_tw_css_th}">Avg Delay</th>'
+                    )
+
+                    _comp_clean = _comp_df[
+                        _comp_df["transporter"].notna() &
+                        (_comp_df["transporter"].astype(str).str.strip() != "")
+                    ].copy()
+
+                    _tw_rows = ""
+                    for _dep in sorted(_comp_clean["depot"].dropna().unique()):
+                        _dep_t = _comp_clean[_comp_clean["depot"] == _dep]
+                        _t_stats = _dep_t.groupby("transporter")["total_delay"].agg(
+                            count="count",
+                            avg=lambda x: x.fillna(0).mean(),
+                            on_time=lambda x: (x.fillna(0) <= 0).sum()
+                        ).reset_index()
+                        _t_stats["ot_pct"] = _t_stats["on_time"] / _t_stats["count"].clip(lower=1) * 100
+                        if _t_stats.empty:
+                            continue
+                        # Best: highest on-time %, tiebreak by lowest avg delay
+                        _t_best = _t_stats.sort_values(["ot_pct", "avg"], ascending=[False, True])
+                        _bi = _t_best.iloc[0]
+                        # Worst: lowest on-time %, tiebreak by highest avg delay
+                        _t_worst = _t_stats.sort_values(["ot_pct", "avg"], ascending=[True, False])
+                        _wi = _t_worst.iloc[0]
+                        def _dlbl(v):
+                            return f"Early ({abs(v):.1f}d)" if v < 0 else ("On-time" if v == 0 else f"{v:.1f}d late")
+                        _tw_rows += (
+                            f'<tr>'
+                            f'<td style="{_tw_css_dep}">{_dep}</td>'
+                            f'<td style="{_tw_css_best}">{_bi["transporter"]}</td>'
+                            f'<td style="{_tw_css_dly}">{int(_bi["count"])}</td>'
+                            f'<td style="{_tw_css_best}">{_bi["ot_pct"]:.0f}%</td>'
+                            f'<td style="{_tw_css_dly}">{_dlbl(_bi["avg"])}</td>'
+                            f'<td style="{_tw_css_worst}">{_wi["transporter"]}</td>'
+                            f'<td style="{_tw_css_dly}">{int(_wi["count"])}</td>'
+                            f'<td style="{_tw_css_worst}">{_wi["ot_pct"]:.0f}%</td>'
+                            f'<td style="{_tw_css_dly}">{_dlbl(_wi["avg"])}</td>'
+                            f'</tr>'
+                        )
+
+                    if _tw_rows:
+                        st.markdown(
+                            f'<div style="background:#fff;border:1px solid #E2E8F0;'
+                            f'border-radius:10px;overflow:hidden;">'
+                            f'<div style="padding:10px 14px 4px;font-size:11px;font-weight:700;'
+                            f'color:#1E3A7B;letter-spacing:.04em;">'
+                            f'DEPOT-WISE BEST &amp; WORST TRANSPORTER</div>'
+                            f'<div style="overflow-x:auto;">'
+                            f'<table style="width:100%;border-collapse:collapse;'
+                            f'font-family:Inter,sans-serif;">'
+                            f'<thead><tr>{_tw_hdr}</tr></thead>'
+                            f'<tbody>{_tw_rows}</tbody></table></div></div>',
+                            unsafe_allow_html=True)
 
     st.markdown("<div style='height:16px'></div>", unsafe_allow_html=True)
 
@@ -731,30 +1149,34 @@ def render_dashboard(df, read_only=False, sap_kpi=None, cache_counts=None):
 
             _dc5, _dc6 = st.columns(2, gap="small")
             with _dc5:
-                _di = _dep_df.sort_values("Total")
-                _fig5 = go.Figure(go.Bar(
-                    x=_di["Total"], y=_di["Depot"], orientation="h",
-                    marker=dict(color="#1E3A7B"), opacity=0.82,
-                    text=_di["Total"], textposition="outside",
-                    textfont=dict(size=11, color="#374151"), cliponaxis=False))
-                _l5 = _chart_layout(max(220, len(_dep_df) * 34 + 60))
-                _l5.update({"title": {"text": "Invoices by Depot", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
-                            "margin": {"t": 32, "b": 16, "l": 80, "r": 40}})
-                _fig5.update_layout(**_l5); _fig5.update_xaxes(visible=False)
-                st.plotly_chart(_fig5, use_container_width=True, config=CHART_CFG)
+                if "town" in _cd.columns:
+                    _tc5 = _cd["town"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
+                    if not _tc5.empty:
+                        _tc5.columns = ["t", "n"]; _tc5 = _tc5.sort_values("n")
+                        _fig5 = go.Figure(go.Bar(x=_tc5["n"], y=_tc5["t"], orientation="h",
+                            marker=dict(color="#1E3A7B"), opacity=0.82,
+                            text=_tc5["n"], textposition="outside",
+                            textfont=dict(size=10, color="#374151"), cliponaxis=False))
+                        _l5 = _chart_layout(270)
+                        _l5.update({"title": {"text": "Top Towns", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                                    "margin": {"t": 32, "b": 16, "l": 120, "r": 40}})
+                        _fig5.update_layout(**_l5); _fig5.update_xaxes(visible=False)
+                        st.plotly_chart(_fig5, use_container_width=True, config=CHART_CFG)
             with _dc6:
-                _dg2 = _dep_df.sort_values("GSV (₹)")
-                _fig6 = go.Figure(go.Bar(
-                    x=_dg2["GSV (₹)"], y=_dg2["Depot"], orientation="h",
-                    marker=dict(color="#1a7a7a"), opacity=0.82,
-                    text=[_finr(v) for v in _dg2["GSV (₹)"]],
-                    textposition="outside",
-                    textfont=dict(size=11, color="#374151"), cliponaxis=False))
-                _l6 = _chart_layout(max(220, len(_dep_df) * 34 + 60))
-                _l6.update({"title": {"text": "GSV by Depot (₹)", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
-                            "margin": {"t": 32, "b": 16, "l": 80, "r": 40}})
-                _fig6.update_layout(**_l6); _fig6.update_xaxes(visible=False)
-                st.plotly_chart(_fig6, use_container_width=True, config=CHART_CFG)
+                if "customer_name" in _cd.columns:
+                    _cc6 = _cd["customer_name"].dropna().replace("", pd.NA).dropna().value_counts().head(10).reset_index()
+                    if not _cc6.empty:
+                        _cc6.columns = ["c", "n"]; _cc6 = _cc6.sort_values("n")
+                        _cc6["c"] = _cc6["c"].apply(lambda x: str(x)[:22])
+                        _fig6 = go.Figure(go.Bar(x=_cc6["n"], y=_cc6["c"], orientation="h",
+                            marker=dict(color="#1a7a7a"), opacity=0.82,
+                            text=_cc6["n"], textposition="outside",
+                            textfont=dict(size=10, color="#374151"), cliponaxis=False))
+                        _l6 = _chart_layout(270)
+                        _l6.update({"title": {"text": "Top Customers", "font": {"size": 12, "color": "#1E3A7B"}, "x": 0},
+                                    "margin": {"t": 32, "b": 16, "l": 140, "r": 40}})
+                        _fig6.update_layout(**_l6); _fig6.update_xaxes(visible=False)
+                        st.plotly_chart(_fig6, use_container_width=True, config=CHART_CFG)
 
             st.markdown("<div style='height:16px'></div>", unsafe_allow_html=True)
 
@@ -785,11 +1207,6 @@ def render_pending(df, read_only=False, ctx=None):
     today = datetime.date.today()
 
     total_p   = len(df_p)
-    total_d   = int(((df["status"] == "Pending") & (~df["dispatch_date"].isna())).sum()) if "dispatch_date" in df.columns else 0
-    total_can = int((df["status"] == "Cancelled").astype(int).sum())
-    gsv_p     = float(df_p["invoice_value"].fillna(0).sum())
-    cases_p   = float(df_p["no_of_cases"].fillna(0).sum())
-    towns_p   = df_p["town"].nunique() if "town" in df_p.columns else 0
 
     _sec("Pending Invoices", f"{total_p} total")
 
@@ -839,6 +1256,17 @@ def render_pending(df, read_only=False, ctx=None):
         ds = ds[ds["depot"].fillna("") == filter_depot]
     if filter_town != "All Towns": ds = ds[ds["town"].fillna("") == filter_town]
 
+    gsv_p    = float(ds["invoice_value"].fillna(0).sum())
+    cases_p  = float(ds["no_of_cases"].fillna(0).sum())
+    towns_p  = ds["town"].nunique() if "town" in ds.columns else 0
+    _total_inv_p = _inv_total_for_depot(filter_depot)
+    pk1, pk2, pk3, pk4 = st.columns(4)
+    pk1.markdown(_kpi("⏳", "Pending",      f"{len(ds)}/{_total_inv_p}", "#D97706"), unsafe_allow_html=True)
+    pk2.markdown(_kpi("📦", "Total Cases",  f"{cases_p:.0f}",            "#1a7a7a"), unsafe_allow_html=True)
+    pk3.markdown(_kpi("💰", "GSV",          _finr(gsv_p),                "#D97706"), unsafe_allow_html=True)
+    pk4.markdown(_kpi("📍", "Towns",        str(towns_p),                "#1E3A7B"), unsafe_allow_html=True)
+    st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+
     if ds.empty: _no_data("No invoices match", "🔍"); return
 
     def _render_rows(df_slice, offset=0, grp_idx=""):
@@ -852,6 +1280,14 @@ def render_pending(df, read_only=False, ctx=None):
             val_s     = _finr(row.get("invoice_value", 0))
             src       = row.get("source", "")
             _idx_key = f"{offset+loop_idx}"
+            _edd_p    = _to_date(row.get("edd"))
+            if _edd_p:
+                _edd_p_s   = _fd(_edd_p)
+                _edd_p_css = ("color:#DC2626;font-weight:700;" if _edd_p < today else
+                              "color:#D97706;font-weight:700;" if _edd_p == today else
+                              "color:#1E3A7B;font-weight:700;")
+            else:
+                _edd_p_s = "—"; _edd_p_css = "color:#9CA3AF;"
 
             if src == "sap_excel":
                 src_badge = '<span style="background:#FFFBEB;color:#92400E;font-size:9px;padding:1px 6px;border-radius:3px;font-weight:700;margin-left:6px;">XLS</span>'
@@ -866,7 +1302,7 @@ def render_pending(df, read_only=False, ctx=None):
                 f'<div style="background:{card_bg};border:{card_border};border-radius:8px;'
                 f'overflow:hidden;margin-bottom:3px;box-shadow:0 1px 3px rgba(0,0,0,.04);">'
                 f'<div style="background:#F8FAFF;border-bottom:1px solid #E4E7EC;padding:9px 14px;'
-                f'display:grid;grid-template-columns:1.6fr 0.9fr 1.1fr 1.8fr 1fr;align-items:center;gap:8px;">'
+                f'display:grid;grid-template-columns:1.6fr 0.9fr 1.1fr 1.8fr 1fr 0.9fr;align-items:center;gap:8px;">'
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin-bottom:2px;">Invoice No</div>'
                 f'<div style="font-size:13px;font-weight:800;color:#0F172A;">{inv}{src_badge}'
                 + (f'<span style="background:#EEF3FF;color:#1E3A7B;font-size:9px;padding:1px 6px;border-radius:3px;font-weight:700;margin-left:4px;">{depot_p}</span>' if depot_p else '')
@@ -879,11 +1315,13 @@ def render_pending(df, read_only=False, ctx=None):
                 f'<div style="font-size:12px;font-weight:600;color:#111827;">{cust[:26] or "—"}</div></div>'
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin-bottom:2px;">Town</div>'
                 f'<div style="font-size:12px;font-weight:700;color:#1E3A7B;">{town or "—"}</div></div>'
+                f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;letter-spacing:.07em;margin-bottom:2px;">EDD</div>'
+                f'<div style="font-size:12px;{_edd_p_css}">{_edd_p_s}</div></div>'
                 f'</div>'
                 f'</div>',
                 unsafe_allow_html=True)
 
-            def _detail_table(tat_i_val):
+            def _detail_table():
                 detail_rows = [
                     ("Customer ID",    _sv(row.get("customer_id", ""))),
                     ("Channel",        _sv(row.get("channel", ""))),
@@ -892,7 +1330,6 @@ def render_pending(df, read_only=False, ctx=None):
                     ("Order Date",     _fd(_to_date(row.get("order_receiving_date")))),
                     ("Payment Date",   _fd(_to_date(row.get("payment_receiving_date")))),
                     ("Distance",       f'{_sfloat(row.get("distance_km")):.0f} km' if _sfloat(row.get("distance_km")) else "—"),
-                    ("Agreed TAT",     f'{tat_i_val} d' if tat_i_val else "—"),
                     ("Route Code",     _sv(row.get("route_code", "")) or "—"),
                 ]
                 rows_html = ""
@@ -905,10 +1342,9 @@ def render_pending(df, read_only=False, ctx=None):
                             f'<table style="width:100%;border-collapse:collapse;"><tbody>{rows_html}</tbody></table></div>',
                             unsafe_allow_html=True)
 
-            _tat_val = int(row.get("agreed_tat") or 0) or None
             if read_only:
                 with st.expander("▾ Details", expanded=False):
-                    _detail_table(_tat_val)
+                    _detail_table()
 
             if not read_only and ctx is not None:
                 inv_dt_p   = _to_date(row.get("invoice_date"))
@@ -973,8 +1409,17 @@ def render_pending(df, read_only=False, ctx=None):
                 elif _sh_action == "dispatch":
                     uid_d = f"shdisp_{inv}"
                     st.markdown(_modal_css(uid_d, "560px"), unsafe_allow_html=True)
-                    depot_no_d = st.session_state.get("depot_number", "")
-                    _cur_t = _sv(row.get("transporter", ""))
+                    depot_no_d  = st.session_state.get("depot_number", "")
+                    _cur_t      = _sv(row.get("transporter", ""))
+                    _route_code = _sv(row.get("route_code", ""))
+                    try:
+                        from sap import get_transporters
+                        _trans_opts = get_transporters(_route_code)
+                    except Exception:
+                        _trans_opts = []
+
+                    _ddl_opts = ["— Select Transporter —"] + _trans_opts
+                    _ddl_idx  = (_ddl_opts.index(_cur_t) if _cur_t in _ddl_opts else 0)
 
                     with st.form(key=f"sh_dispf_{inv}", clear_on_submit=False):
                         _inv_date_s = _fd(inv_dt_p) if inv_dt_p else "—"
@@ -1018,9 +1463,12 @@ def render_pending(df, read_only=False, ctx=None):
                                                placeholder=_vph, key=f"sh_veh_{inv}")
                         dt1, dt2 = st.columns([3, 2])
                         with dt1:
-                            nt_sel = st.text_input("Transporter ✶", value=_cur_t,
-                                                   placeholder="Type transporter name…",
-                                                   key=f"sh_ttxt_{inv}")
+                            nt_sel = st.selectbox(
+                                "Transporter ✶",
+                                options=_ddl_opts,
+                                index=_ddl_idx,
+                                key=f"sh_ttxt_{inv}",
+                            )
                         with dt2:
                             nc = st.number_input("Cases ✶", value=float(row.get("no_of_cases", 0) or 0),
                                                  min_value=0.0, step=0.5, format="%.2f",
@@ -1039,7 +1487,8 @@ def render_pending(df, read_only=False, ctx=None):
                         _nl     = st.session_state.get(f"sh_lr_{inv}", "").strip()
                         _nd     = st.session_state.get(f"sh_dd_{inv}", today)
                         _nc     = st.session_state.get(f"sh_nc_{inv}", 0.0)
-                        final_t = st.session_state.get(f"sh_ttxt_{inv}", "").strip()
+                        _raw_t  = st.session_state.get(f"sh_ttxt_{inv}", "")
+                        final_t = "" if _raw_t == "— Select Transporter —" else _raw_t.strip()
                         errs = []
                         if not _nd: errs.append("Dispatch Date required.")
                         elif inv_dt_p and _nd < inv_dt_p: errs.append(f"Date before Invoice Date ({_fd(inv_dt_p)}).")
@@ -1088,7 +1537,7 @@ def render_pending(df, read_only=False, ctx=None):
                     ab1, ab2, ab3 = st.columns([3, 1.2, 1.2])
                     with ab1:
                         with st.expander("▾ Details", expanded=False):
-                            _detail_table(_tat_val)
+                            _detail_table()
                     with ab2:
                         st.markdown(
                             f'<style>#{_dk} button{{background:#F0FDF4!important;border:1.5px solid #BBF7D0!important;'
@@ -1239,6 +1688,15 @@ def render_sap_dispatched(df, ctx=None):
     _sc, _asc = _sort_map.get(sort_col, ("dispatch_date", False))
     ds = ds.sort_values(_sc, ascending=_asc, na_position="last")
 
+    _total_inv_d  = _inv_total_for_depot(filter_depot_d)
+    _gsv_d        = float(ds["invoice_value"].fillna(0).sum()) if "invoice_value" in ds.columns else 0.0
+    _cases_d      = float(ds["no_of_cases"].fillna(0).sum()) if "no_of_cases" in ds.columns else 0.0
+    dk1, dk2, dk3 = st.columns(3)
+    dk1.markdown(_kpi("🚚", "Dispatched",  f"{len(ds)}/{_total_inv_d}", "#1a7a7a"), unsafe_allow_html=True)
+    dk2.markdown(_kpi("📦", "Total Cases", f"{_cases_d:.0f}",           "#1E3A7B"), unsafe_allow_html=True)
+    dk3.markdown(_kpi("💰", "GSV",         _finr(_gsv_d),               "#D97706"), unsafe_allow_html=True)
+    st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
+
     _pk = "sap_disp_pg"
     if _pk not in st.session_state:
         st.session_state[_pk] = 1
@@ -1283,6 +1741,19 @@ def render_sap_dispatched(df, ctx=None):
                     deselect_keys=("sap_disp_radio",),
                 )
 
+    if ctx is not None and any(st.session_state.get(f"dp_canc_{i}") for i in _page_invs):
+        for ri, row in page_ds.iterrows():
+            inv    = str(row.get("invoice_no", "—"))
+            disp_d = _to_date(row.get("dispatch_date"))
+            _gdi   = _rs * 1000 + ri
+            if st.session_state.get(f"dp_canc_{inv}"):
+                _dispatch_cancel_modal(
+                    inv=inv, ctx=ctx, disp_d=disp_d,
+                    sel_key=_sel_key,
+                    gdi=_gdi,
+                    deselect_keys=("sap_disp_radio",),
+                )
+
     if ctx is not None:
         _chip = (f"📄 {_sel_inv}" if _sel_inv else None)
         ab0, ab1, ab2 = st.columns([5, 0.75, 0.75])
@@ -1296,6 +1767,11 @@ def render_sap_dispatched(df, ctx=None):
                 if not st.session_state.get(f"dp_pod_{_sel_inv}"):
                     st.session_state[f"dp_pod_{_sel_inv}"] = True
                     st.session_state[f"dp_ret_{_sel_inv}"] = False
+                    st.rerun()
+        with ab2:
+            if st.button("✕ Cancel", key="sap_ab_cancel", use_container_width=True, disabled=(_sel_inv is None)):
+                if not st.session_state.get(f"dp_canc_{_sel_inv}"):
+                    st.session_state[f"dp_canc_{_sel_inv}"] = True
                     st.rerun()
 
     if ctx is not None:
@@ -1530,9 +2006,10 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
     ot_c    = int(ds["total_delay"].fillna(0).eq(0).sum()) if not ds.empty else 0
     _tc_c   = float(ds["no_of_cases"].fillna(0).sum())
     otp_c   = ot_c / max(len(ds), 1) * 100
+    _total_inv_c = _inv_total_for_depot(filter_depot_c)
 
     ck1, ck2, ck3, ck4 = st.columns(4)
-    ck1.markdown(_kpi("✅", "Completed",   str(len(ds)),   "#16A34A"), unsafe_allow_html=True)
+    ck1.markdown(_kpi("✅", "Completed",   f"{len(ds)}/{_total_inv_c}", "#16A34A"), unsafe_allow_html=True)
     ck2.markdown(_kpi("📦", "Total Cases", f"{_tc_c:.0f}", "#1a7a7a"), unsafe_allow_html=True)
     ck3.markdown(_kpi("💰", "GSV",         _finr(gsv_c),   "#D97706"), unsafe_allow_html=True)
     ck4.markdown(_kpi("🎯", "On-Time",     f"{otp_c:.0f}%","#1E3A7B", f"Avg delay {avgd_c:.1f}d"), unsafe_allow_html=True)
@@ -1569,16 +2046,14 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
         _lk  = f"vwp_{i}_{_uid_pod(inv_no)}"
         _rlk = f"cret_{i}_{_uid_pod(inv_no)}"
 
-        card_col, act_col = st.columns([7.2, 2.8])
-
-        with card_col:
+        if read_only:
+            # HQ: full-width expanded card with 9 columns
             st.markdown(
                 f'<div style="border:1px solid #E5E7EB;border-left:4px solid #16A34A;'
-                f'border-radius:8px;padding:10px 14px;margin-bottom:4px;">'
-
+                f'border-radius:8px;padding:10px 16px;margin-bottom:4px;">'
                 f'<div style="display:grid;'
-                f'grid-template-columns:1.3fr 1.8fr 1fr 1fr 1fr 1fr 0.8fr;'
-                f'gap:8px;align-items:start;margin-bottom:8px;">'
+                f'grid-template-columns:1.2fr 1.6fr 0.9fr 0.9fr 0.9fr 1fr 1.5fr 0.7fr;'
+                f'gap:10px;align-items:start;">'
 
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Invoice No</div>'
                 f'<div style="font-size:13px;font-weight:800;color:#0F172A;">{inv_no}'
@@ -1587,10 +2062,10 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
                 f'<div style="font-size:9px;color:#6B7280;margin-top:2px;">Inv: {inv_dt}</div></div>'
 
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Customer</div>'
-                f'<div style="font-size:12px;font-weight:600;color:#0F172A;">{cust[:26]}</div>'
+                f'<div style="font-size:12px;font-weight:600;color:#0F172A;">{cust[:28]}</div>'
                 f'<div style="font-size:9px;color:#1E3A7B;font-weight:600;">{town}</div></div>'
 
-                f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Dispatch Date</div>'
+                f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Dispatch</div>'
                 f'<div style="font-size:12px;font-weight:600;color:#1D4ED8;">{disp_s}</div></div>'
 
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Delivered</div>'
@@ -1603,23 +2078,63 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
                 f'<div style="font-size:12px;color:#B45309;font-weight:700;">{val_s}</div>'
                 f'<div style="font-size:9px;color:#374151;">{cases}</div></div>'
 
+                f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Transporter</div>'
+                f'<div style="font-size:11px;font-weight:600;color:#1E3A7B;">{transp if transp else "—"}</div></div>'
+
                 f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Delay</div>'
                 f'<div>{delay_html}</div></div>'
 
-                f'</div>'
-                f'<div style="border-top:1px solid #F1F5F9;padding-top:6px;display:flex;gap:16px;flex-wrap:wrap;align-items:center;">'
-                f'<span style="font-size:11px;color:#6B7280;">Transporter: '
-                f'<strong style="color:#1E3A7B;">{transp if transp else "—"}</strong></span>'
-                f'</div>'
-                f'</div>',
+                f'</div></div>',
                 unsafe_allow_html=True
             )
+        else:
+            card_col, act_col = st.columns([8.8, 1.2])
+            with card_col:
+                st.markdown(
+                    f'<div style="border:1px solid #E5E7EB;border-left:4px solid #16A34A;'
+                    f'border-radius:8px;padding:10px 14px;margin-bottom:4px;">'
 
-        with act_col:
-            _pod_r = pod_store.get(str(inv_no)) if pod_store else None
-            st.markdown('<div style="margin-top:16px;"></div>', unsafe_allow_html=True)
-            _ac1, _ac2 = st.columns(2)
-            with _ac1:
+                    f'<div style="display:grid;'
+                    f'grid-template-columns:1.2fr 1.6fr 0.9fr 0.9fr 0.9fr 1fr 1.4fr 0.65fr;'
+                    f'gap:8px;align-items:start;">'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Invoice No</div>'
+                    f'<div style="font-size:13px;font-weight:800;color:#0F172A;">{inv_no}'
+                    + (f'<span style="background:#EEF3FF;color:#1E3A7B;font-size:9px;padding:1px 6px;border-radius:3px;font-weight:700;margin-left:4px;">{depot_cp}</span>' if depot_cp else '')
+                    + f'</div>'
+                    f'<div style="font-size:9px;color:#6B7280;margin-top:2px;">Inv: {inv_dt}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Customer</div>'
+                    f'<div style="font-size:12px;font-weight:600;color:#0F172A;">{cust[:26]}</div>'
+                    f'<div style="font-size:9px;color:#1E3A7B;font-weight:600;">{town}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Dispatch</div>'
+                    f'<div style="font-size:12px;font-weight:600;color:#1D4ED8;">{disp_s}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Delivered</div>'
+                    f'<div style="font-size:12px;color:#374151;">{act_s}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">EDD</div>'
+                    f'<div style="font-size:12px;font-weight:700;color:{_edc2};">{_edd2}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Value / Cases</div>'
+                    f'<div style="font-size:12px;color:#B45309;font-weight:700;">{val_s}</div>'
+                    f'<div style="font-size:9px;color:#374151;">{cases}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Transporter</div>'
+                    f'<div style="font-size:11px;font-weight:600;color:#1E3A7B;">{transp if transp else "—"}</div></div>'
+
+                    f'<div><div style="font-size:9px;color:#6B7280;font-weight:700;text-transform:uppercase;margin-bottom:2px;">Delay</div>'
+                    f'<div>{delay_html}</div></div>'
+
+                    f'</div>'
+                    f'</div>',
+                    unsafe_allow_html=True
+                )
+
+            with act_col:
+                _pod_r = pod_store.get(str(inv_no)) if pod_store else None
+                st.markdown('<div style="margin-top:16px;"></div>', unsafe_allow_html=True)
                 if _pod_r and not read_only:
                     st.markdown(
                         f'<style>[class*="st-key-{_lk}"] button{{'
@@ -1634,7 +2149,6 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
                         st.session_state["pod_active_view"] = inv_no
                         st.session_state["pod_active_upload"] = None
                         st.rerun()
-            with _ac2:
                 if not read_only and ctx is not None:
                     st.markdown(
                         f'<style>[class*="st-key-{_rlk}"] button{{background:#FFFBEB!important;'
@@ -1670,23 +2184,66 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
                 with rc2: sap_date_cp  = st.date_input("SAP Entry Date ✶", value=_min_dt_cp,
                     min_value=_min_dt_cp, max_value=_today_cp, key=f"cpsapd_{inv_no}_{i}")
                 rc3, rc4 = st.columns(2)
-                with rc3: ret_type_cp   = st.selectbox("Return Type ✶",
+                with rc3: ret_type_cp = st.selectbox("Return Type ✶",
                     ["Full Return", "Partial Refund"], key=f"cprtype_{inv_no}_{i}")
-                with rc4: credit_note_cp = st.text_input("Credit Note Number ✶",
-                    placeholder="Enter credit note", key=f"cpcred_{inv_no}_{i}")
-                rc5, rc6 = st.columns(2)
-                with rc5: pieces_ret_cp = st.number_input("Pieces Returned",
-                    min_value=0.0, step=1.0, key=f"cppcs_{inv_no}_{i}")
-                with rc6: mat_name_cp   = st.text_input("Material Name",
-                    placeholder="Required for Partial Refund", key=f"cpmat_{inv_no}_{i}")
+                with rc4:
+                    _gm = f"cpgm_{str(inv_no).replace('-','_').replace('/','_')}_{i}"
+                    st.markdown(
+                        f'<style>'
+                        f'div:has(.{_gm}) ~ div[data-testid="stFormSubmitButton"] button{{'
+                        f'height:36px!important;min-height:36px!important;'
+                        f'padding:0 6px!important;font-size:9px!important;font-weight:700!important;'
+                        f'background:#EFF6FF!important;border:1.5px solid #BFDBFE!important;'
+                        f'color:#1D4ED8!important;border-radius:6px!important;line-height:1!important;}}'
+                        f'div:has(.{_gm}) ~ div[data-testid="stFormSubmitButton"] button:hover{{'
+                        f'background:#1D4ED8!important;color:#fff!important;}}'
+                        f'</style>'
+                        f'<p style="font-size:14px;color:#31333F;margin-bottom:4px;">Credit Note ✶</p>'
+                        f'<span class="{_gm}"></span>',
+                        unsafe_allow_html=True)
+                    _cn_c, _get_c = st.columns([3, 1])
+                    with _cn_c:
+                        credit_note_cp = st.text_input("Credit Note ✶",
+                            placeholder="Enter credit note no.", key=f"cpcred_{inv_no}_{i}",
+                            label_visibility="collapsed")
+                    with _get_c:
+                        get_rv_btn = st.form_submit_button("Get", use_container_width=True)
+                _ret_val_disp = st.session_state.get(f"cpretval_{inv_no}_{i}", "")
+                if _ret_val_disp:
+                    st.markdown(
+                        f'<div style="background:#FEF08A;border:2px solid #EAB308;border-radius:8px;'
+                        f'padding:8px 14px;margin-bottom:6px;display:flex;align-items:center;gap:10px;">'
+                        f'<span style="font-size:16px;">🏷️</span>'
+                        f'<span style="font-size:11px;color:#713F12;font-weight:600;">Return Value</span>'
+                        f'<span style="font-size:15px;font-weight:800;color:#78350F;letter-spacing:0.3px;">{_ret_val_disp}</span>'
+                        f'</div>',
+                        unsafe_allow_html=True)
+                pieces_ret_cp = 0.0
+                mat_name_cp   = ""
+                if ret_type_cp == "Partial Refund":
+                    rc5, rc6 = st.columns(2)
+                    with rc5: pieces_ret_cp = st.number_input("Pieces Returned ✶",
+                        min_value=0.0, step=1.0, key=f"cppcs_{inv_no}_{i}")
+                    with rc6: mat_name_cp   = st.text_input("Material Name ✶",
+                        placeholder="Enter material name", key=f"cpmat_{inv_no}_{i}")
                 _cp_ret_err = st.session_state.pop(f"_cp_ret_err_{inv_no}", None)
                 if _cp_ret_err:
                     st.error(_cp_ret_err)
                 rb1_cp, rb2_cp = st.columns(2)
                 with rb1_cp: close_cp = st.form_submit_button("✕ Close", use_container_width=True)
                 with rb2_cp: save_cp  = st.form_submit_button("💾 Save", use_container_width=True, type="primary")
+            if get_rv_btn:
+                _cn = st.session_state.get(f"cpcred_{inv_no}_{i}", "").strip()
+                if _cn:
+                    try:
+                        from sap import get_ret_val
+                        st.session_state[f"cpretval_{inv_no}_{i}"] = get_ret_val(_cn)
+                    except Exception:
+                        st.session_state[f"cpretval_{inv_no}_{i}"] = ""
+                st.rerun()
             if close_cp:
                 st.session_state[f"cp_ret_{inv_no}"] = False
+                st.session_state.pop(f"cpretval_{inv_no}_{i}", None)
                 st.rerun()
             if save_cp:
                 errs_cp = []
@@ -1709,6 +2266,7 @@ def render_completed(df, pod_store=None, read_only=False, ctx=None, pre_filtered
                     "cancel_date": recv_date_cp.isoformat()
                 })
                 st.session_state[f"cp_ret_{inv_no}"] = False
+                st.session_state.pop(f"cpretval_{inv_no}_{i}", None)
                 st.session_state["comp_cache"] = None
                 st.session_state["ret_cache"] = None
                 if res_cp and res_cp.get("success"):
@@ -1760,8 +2318,10 @@ def render_returned(df, read_only=False, ctx=None, pre_filtered=False):
     partial_cnt = int(dr_df["cancel_reason"].fillna("").str.startswith("PARTIAL").sum())
     gsv_r   = float(dr_df["invoice_value"].fillna(0).sum())
     cases_r = float(dr_df["no_of_cases"].fillna(0).sum())
+    _dep_r = st.session_state.get(f"ret_depot{_sfx}", "All Depots")
+    _total_inv_r = _inv_total_for_depot(_dep_r)
     k1, k2, k3, k4 = st.columns(4)
-    k1.markdown(_kpi("↩", "Total Returns",   str(len(dr_df)), "#7C3AED"), unsafe_allow_html=True)
+    k1.markdown(_kpi("↩", "Total Returns",   f"{len(dr_df)}/{_total_inv_r}", "#7C3AED"), unsafe_allow_html=True)
     k2.markdown(_kpi("📦", "Full Returns",    str(full_cnt),   "#1E3A7B"), unsafe_allow_html=True)
     k3.markdown(_kpi("🔄", "Partial Refunds", str(partial_cnt),"#D97706"), unsafe_allow_html=True)
     k4.markdown(_kpi("💰", "GSV Returned",    _finr(gsv_r),    "#DC2626", f"{cases_r:.0f} cases"), unsafe_allow_html=True)
@@ -1803,6 +2363,8 @@ def render_returned(df, read_only=False, ctx=None, pre_filtered=False):
     ds = ds.sort_values("cancel_date" if "cancel_date" in ds.columns else "invoice_date", ascending=False, na_position="last")
     if ds.empty: _no_data("No results", "🔍"); return
 
+    _rv_cache = st.session_state.setdefault("_rv_cache", {})
+
     page_ds = _pg_controls(f"returned{_sfx}", ds, page_size=7)
     for i, (_, row) in enumerate(page_ds.iterrows()):
         inv        = str(row.get("invoice_no", "—"))
@@ -1841,6 +2403,16 @@ def render_returned(df, read_only=False, ctx=None, pre_filtered=False):
         sap_date_str = _parse("SAP")
         pieces       = _parse("Pieces")
         material     = _parse("Mat")
+
+        _ret_val = ""
+        if credit_note and credit_note != "—":
+            if credit_note not in _rv_cache:
+                try:
+                    from sap import get_ret_val
+                    _rv_cache[credit_note] = get_ret_val(credit_note)
+                except Exception:
+                    _rv_cache[credit_note] = ""
+            _ret_val = _rv_cache.get(credit_note, "")
         _cases_val   = _fmt_cw(row.get("no_of_cases"), row.get("gross_weight_kg"))
         _ph = (f'<span style="font-size:11px;color:#6B7280;">Pieces: <strong>{pieces}</strong></span>'
                if is_partial and pieces != "—" else "")
@@ -1884,7 +2456,8 @@ def render_returned(df, read_only=False, ctx=None, pre_filtered=False):
             f'<div style="border-top:1px solid #F1F5F9;padding-top:8px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;">'
             f'{_post_del_badge}'
             f'<span style="font-size:11px;color:#6B7280;">Credit Note: <strong style="color:#7C3AED;">{credit_note}</strong></span>'
-            f'<span style="font-size:11px;color:#6B7280;">SAP Entry: <strong>{sap_date_str}</strong></span>'
+            + (f'<span style="background:#FEFCE8;border:1px solid #FDE047;border-radius:4px;padding:2px 8px;font-size:11px;color:#713F12;font-weight:600;">Return Value: <strong style="color:#92400E;">{_ret_val}</strong></span>' if _ret_val else '')
+            + f'<span style="font-size:11px;color:#6B7280;">SAP Entry: <strong>{sap_date_str}</strong></span>'
             f'{_ph}{_mh}'
             f'</div></div>',
             unsafe_allow_html=True
@@ -1910,8 +2483,10 @@ def render_cancelled(df, read_only=False, ctx=None, pre_filtered=False):
     _sfx = "_ro" if read_only else ""
     gsv_cn  = float(dc_df["invoice_value"].fillna(0).sum())
     cases_cn= float(dc_df["no_of_cases"].fillna(0).sum())
+    _dep_cn = st.session_state.get(f"can_depot{_sfx}", "All Depots")
+    _total_inv_cn = _inv_total_for_depot(_dep_cn)
     k1, k2 = st.columns(2)
-    k1.markdown(_kpi("✕", "Total Cancelled",  str(len(dc_df)), "#DC2626"), unsafe_allow_html=True)
+    k1.markdown(_kpi("✕", "Total Cancelled",  f"{len(dc_df)}/{_total_inv_cn}", "#DC2626"), unsafe_allow_html=True)
     k2.markdown(_kpi("💰", "GSV Cancelled",    _finr(gsv_cn),   "#6B7280", f"{cases_cn:.0f} cases"), unsafe_allow_html=True)
     st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
 
@@ -2073,18 +2648,47 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
             vals = sorted(_opt_src[col].dropna().astype(str).unique().tolist())
         return [all_label] + vals[:100]
 
-    _has_trans = "transporter" in (_active_raw.columns if not _active_raw.empty else [])
+    _show_trans   = active in ("all", "dispatched", "completed")
+    _show_ret_type = active == "returned"
+    _show_delay   = active == "completed"
+
     with f2:
-        st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Transporter</div>', unsafe_allow_html=True)
-        rpt_trans = st.selectbox("tr", _opts("transporter", "All Transporters"),
-                                 key=f"rpt_trans{_sfx}", label_visibility="collapsed",
-                                 disabled=not _has_trans)
+        if _show_trans:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Transporter</div>', unsafe_allow_html=True)
+            rpt_trans = st.selectbox("tr", _opts("transporter", "All Transporters"),
+                                     key=f"rpt_trans{_sfx}", label_visibility="collapsed")
+        elif _show_ret_type:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Return Type</div>', unsafe_allow_html=True)
+            rpt_trans = st.selectbox("tr", ["All Types", "Full Return", "Partial Refund"],
+                                     key=f"rpt_trans{_sfx}", label_visibility="collapsed")
+        else:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Customer</div>', unsafe_allow_html=True)
+            rpt_trans = st.selectbox("tr", _opts("customer_name", "All Customers"),
+                                     key=f"rpt_trans{_sfx}", label_visibility="collapsed")
+
     with f3:
-        st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Customer</div>', unsafe_allow_html=True)
-        rpt_cust = st.selectbox("cu", _opts("customer_name", "All Customers"), key=f"rpt_cust{_sfx}", label_visibility="collapsed")
+        if _show_delay:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Delay Status</div>', unsafe_allow_html=True)
+            rpt_cust = st.selectbox("cu", ["All", "On-time", "Delayed"],
+                                    key=f"rpt_cust{_sfx}", label_visibility="collapsed")
+        elif active in ("pending", "cancelled") and not _show_ret_type:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Town</div>', unsafe_allow_html=True)
+            rpt_cust = st.selectbox("cu", _opts("town", "All Towns"),
+                                    key=f"rpt_cust{_sfx}", label_visibility="collapsed")
+        else:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Customer</div>', unsafe_allow_html=True)
+            rpt_cust = st.selectbox("cu", _opts("customer_name", "All Customers"),
+                                    key=f"rpt_cust{_sfx}", label_visibility="collapsed")
+
     with f4:
-        st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Town</div>', unsafe_allow_html=True)
-        rpt_town = st.selectbox("tw", _opts("town", "All Towns"), key=f"rpt_town{_sfx}", label_visibility="collapsed")
+        if active in ("pending", "cancelled"):
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;">&nbsp;</div>', unsafe_allow_html=True)
+            rpt_town = "All Towns"
+        else:
+            st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;margin-bottom:4px;">Town</div>', unsafe_allow_html=True)
+            rpt_town = st.selectbox("tw", _opts("town", "All Towns"),
+                                    key=f"rpt_town{_sfx}", label_visibility="collapsed")
+
     with f5:
         st.markdown('<div style="font-size:10px;font-weight:600;color:#64748B;">&nbsp;</div>', unsafe_allow_html=True)
         ba, bb = st.columns(2)
@@ -2107,11 +2711,15 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
     fd = committed.get("depot", rpt_depot)
 
     chips = []
-    if fd != "All Depots":        chips.append(("🏭", fd))
-    if fp != "All Time":          chips.append(("📅", fp))
-    if ft != "All Transporters":  chips.append(("🚛", ft[:22]))
-    if fc != "All Customers":     chips.append(("👤", fc[:22]))
-    if fw != "All Towns":         chips.append(("📍", fw[:18]))
+    if fd != "All Depots":  chips.append(("🏭", fd))
+    if fp != "All Time":    chips.append(("📅", fp))
+    if _show_trans and ft not in ("All Transporters", ""):        chips.append(("🚛", ft[:22]))
+    elif _show_ret_type and ft not in ("All Types", ""):          chips.append(("↩", ft[:22]))
+    elif not _show_trans and not _show_ret_type and ft not in ("All Customers", ""): chips.append(("👤", ft[:22]))
+    if _show_delay and fc not in ("All", ""):                     chips.append(("⏱", fc))
+    elif not _show_delay and active in ("pending","cancelled") and fc not in ("All Towns",""):  chips.append(("📍", fc[:18]))
+    elif not _show_delay and active not in ("pending","cancelled") and fc not in ("All Customers",""):  chips.append(("👤", fc[:22]))
+    if fw != "All Towns" and active not in ("pending", "cancelled"): chips.append(("📍", fw[:18]))
     if chips:
         chip_html = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;"><span style="font-size:10px;color:#64748B;font-weight:600;line-height:26px;">Active:</span>'
         for ico, txt in chips:
@@ -2133,11 +2741,32 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
                     pass
             else:
                 d2 = _dfilter(d2, fp)
-        if ft != "All Transporters" and "transporter" in d2.columns:
-            d2 = d2[d2["transporter"].str.contains(ft, case=False, na=False, regex=False)]
-        if fc != "All Customers" and "customer_name" in d2.columns:
-            d2 = d2[d2["customer_name"] == fc]
-        if fw != "All Towns" and "town" in d2.columns:
+        # f2 slot: transporter / return type / customer depending on status
+        if _show_trans:
+            if ft != "All Transporters" and "transporter" in d2.columns:
+                d2 = d2[d2["transporter"].str.contains(ft, case=False, na=False, regex=False)]
+        elif _show_ret_type:
+            if ft == "Full Return" and "cancel_reason" in d2.columns:
+                d2 = d2[d2["cancel_reason"].fillna("").str.startswith("FULL")]
+            elif ft == "Partial Refund" and "cancel_reason" in d2.columns:
+                d2 = d2[d2["cancel_reason"].fillna("").str.startswith("PARTIAL")]
+        else:
+            if ft not in ("All Customers", "") and "customer_name" in d2.columns:
+                d2 = d2[d2["customer_name"] == ft]
+        # f3 slot: delay status / town / customer depending on status
+        if _show_delay:
+            if fc == "On-time" and "total_delay" in d2.columns:
+                d2 = d2[d2["total_delay"].fillna(0) <= 0]
+            elif fc == "Delayed" and "total_delay" in d2.columns:
+                d2 = d2[d2["total_delay"].fillna(0) > 0]
+        elif active in ("pending", "cancelled"):
+            if fc not in ("All Towns", "") and "town" in d2.columns:
+                d2 = d2[d2["town"] == fc]
+        else:
+            if fc not in ("All Customers", "") and "customer_name" in d2.columns:
+                d2 = d2[d2["customer_name"] == fc]
+        # f4 slot: town (only for non-pending/cancelled)
+        if fw != "All Towns" and active not in ("pending", "cancelled") and "town" in d2.columns:
             d2 = d2[d2["town"] == fw]
         return d2
 
@@ -2150,7 +2779,7 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
         src["_edd"] = src.apply(_calc_edd_rpt, axis=1)
         def _delay(row):
             edd = row.get("_edd"); act = _to_date(row.get("actual_delivery_date"))
-            if edd and act: return max(0, (act - edd).days)
+            if edd and act: return (act - edd).days
             return None
         src["_delay"] = src.apply(_delay, axis=1)
         return src
@@ -2228,14 +2857,26 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
         st.session_state[_pgk] = pgsz
 
     if not act_df.empty:
-        BASE = [
-            "invoice_no", "depot", "customer_name", "town", "invoice_date",
-            "dispatch_date", "actual_delivery_date", "receiving_date", "_edd",
-            "no_of_cases", "gross_weight_kg", "invoice_value",
-            "transporter", "vehicle_no", "vehicle_type", "lr_no",
-            "order_receiving_date", "payment_receiving_date", "agreed_tat",
-            "total_delay", "_delay", "status", "cancel_reason", "cancel_date",
-        ]
+        _EXPORT_FIELDS = {
+            "pending":    ["invoice_no", "depot", "customer_name", "town", "invoice_date",
+                           "order_receiving_date", "payment_receiving_date", "_edd",
+                           "invoice_value", "no_of_cases", "gross_weight_kg", "division", "distance_km", "status"],
+            "dispatched": ["invoice_no", "depot", "customer_name", "town", "division", "distance_km", "invoice_date",
+                           "dispatch_date", "_edd", "invoice_value", "no_of_cases", "gross_weight_kg",
+                           "lr_no", "transporter", "vehicle_no", "vehicle_type", "status"],
+            "completed":  ["invoice_no", "depot", "customer_name", "town", "division", "distance_km", "invoice_date",
+                           "dispatch_date", "actual_delivery_date", "_edd",
+                           "invoice_value", "no_of_cases", "transporter", "total_delay", "_delay", "status"],
+            "returned":   ["invoice_no", "depot", "customer_name", "town", "division", "distance_km", "invoice_date",
+                           "actual_delivery_date", "receiving_date",
+                           "invoice_value", "no_of_cases", "gross_weight_kg", "cancel_reason", "status"],
+            "cancelled":  ["invoice_no", "depot", "customer_name", "town", "division", "distance_km", "invoice_date",
+                           "invoice_value", "no_of_cases", "gross_weight_kg",
+                           "cancel_date", "cancel_reason", "status"],
+            "all":        ["invoice_no", "depot", "customer_name", "town", "division", "distance_km", "invoice_date",
+                           "invoice_value", "no_of_cases", "status"],
+        }
+        BASE = _EXPORT_FIELDS.get(active, _EXPORT_FIELDS["all"])
         ec  = [c for c in BASE if c in act_df.columns]
         exp = act_df[ec].copy()
         if "cancel_reason" in exp.columns:
@@ -2246,15 +2887,19 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
                 if s.startswith("PARTIAL"): return "Partial Return"
                 return s
             exp["cancel_reason"] = exp["cancel_reason"].apply(_clean_reason)
+        if "distance_km" in exp.columns:
+            exp["distance_km"] = exp["distance_km"].apply(
+                lambda x: f'{int(x)} km' if x and float(x) > 0 else "—")
         exp.rename(columns={
             "invoice_no": "Invoice No", "depot": "Depot (Werks)", "customer_name": "Customer Name", "town": "Town",
             "invoice_date": "Invoice Date", "_edd": "Expected Delivery Date",
             "dispatch_date": "Dispatch Date", "actual_delivery_date": "Actual Delivery Date",
             "receiving_date": "Receiving Date", "no_of_cases": "No. of Cases",
-            "gross_weight_kg": "Gross Weight (KG)", "invoice_value": "Invoice Value (₹)",
+            "gross_weight_kg": "Gross Weight (KG)", "distance_km": "Distance", "division": "Division",
+            "invoice_value": "Invoice Value (₹)",
             "transporter": "Transporter", "vehicle_no": "Vehicle No", "vehicle_type": "Vehicle Type",
             "lr_no": "LR No", "order_receiving_date": "Order Date",
-            "payment_receiving_date": "Payment Date", "agreed_tat": "Agreed TAT (Days)",
+            "payment_receiving_date": "Payment Date",
             "total_delay": "Total Delay (Days)", "_delay": "Delay vs EDD (Days)",
             "status": "Status", "cancel_reason": "Reason", "cancel_date": "Cancel Date",
         }, inplace=True)
@@ -2288,18 +2933,18 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
     _rs = (st.session_state[_rpk] - 1) * pgsz; _re = min(_rs + pgsz, len(disp_df))
 
     col_cfg = {
-        "all":        (["invoice_no", "customer_name", "town", "invoice_date", "invoice_value", "no_of_cases", "status"],
-                       "1.2fr 1.6fr 0.9fr 0.9fr 1fr 0.7fr 1fr"),
-        "pending":    (["invoice_no", "invoice_date", "customer_name", "town", "invoice_value", "no_of_cases", "gross_weight_kg", "order_receiving_date", "payment_receiving_date"],
-                       "1.1fr 0.9fr 1.5fr 0.9fr 0.95fr 0.65fr 0.8fr 1fr 1fr"),
-        "dispatched": (["invoice_no", "customer_name", "town", "no_of_cases", "gross_weight_kg", "invoice_value", "_edd", "lr_no", "dispatch_date", "transporter", "vehicle_no", "vehicle_type"],
-                       "1.1fr 1.4fr 0.8fr 0.6fr 0.7fr 0.85fr 0.9fr 0.85fr 0.9fr 1.2fr 0.9fr 0.9fr"),
-        "completed":  (["invoice_no", "invoice_date", "customer_name", "town", "dispatch_date", "actual_delivery_date", "_edd", "invoice_value", "no_of_cases", "total_delay", "transporter"],
-                       "1.1fr 0.85fr 1.4fr 0.8fr 0.9fr 1fr 0.9fr 0.95fr 0.6fr 0.65fr 1.2fr"),
-        "returned":   (["invoice_no", "invoice_date", "customer_name", "town", "no_of_cases", "gross_weight_kg", "invoice_value", "actual_delivery_date", "receiving_date", "cancel_reason"],
-                       "1.1fr 0.85fr 1.4fr 0.8fr 0.65fr 0.7fr 0.9fr 0.95fr 0.95fr 1.5fr"),
-        "cancelled":  (["invoice_no", "invoice_date", "customer_name", "town", "no_of_cases", "gross_weight_kg", "invoice_value", "cancel_date", "cancel_reason"],
-                       "1.1fr 0.85fr 1.4fr 0.8fr 0.65fr 0.7fr 0.9fr 0.9fr 1.4fr"),
+        "all":        (["invoice_no", "customer_name", "town", "division", "distance_km", "invoice_date", "invoice_value", "no_of_cases", "status"],
+                       "1.2fr 1.6fr 0.9fr 0.8fr 0.75fr 0.9fr 1fr 0.7fr 1fr"),
+        "pending":    (["invoice_no", "invoice_date", "customer_name", "town", "division", "distance_km", "invoice_value", "no_of_cases", "gross_weight_kg", "order_receiving_date", "payment_receiving_date"],
+                       "1.1fr 0.9fr 1.5fr 0.9fr 0.8fr 0.75fr 0.95fr 0.65fr 0.8fr 1fr 1fr"),
+        "dispatched": (["invoice_no", "customer_name", "town", "division", "distance_km", "no_of_cases", "gross_weight_kg", "invoice_value", "_edd", "lr_no", "dispatch_date", "transporter", "vehicle_no", "vehicle_type"],
+                       "1.1fr 1.4fr 0.8fr 0.75fr 0.7fr 0.6fr 0.65fr 0.85fr 0.9fr 0.85fr 0.9fr 1.2fr 0.85fr 0.85fr"),
+        "completed":  (["invoice_no", "invoice_date", "customer_name", "town", "division", "distance_km", "dispatch_date", "actual_delivery_date", "_edd", "invoice_value", "no_of_cases", "total_delay", "transporter"],
+                       "1.1fr 0.85fr 1.4fr 0.8fr 0.75fr 0.7fr 0.9fr 1fr 0.9fr 0.95fr 0.6fr 0.65fr 1.2fr"),
+        "returned":   (["invoice_no", "invoice_date", "customer_name", "town", "division", "distance_km", "no_of_cases", "gross_weight_kg", "invoice_value", "actual_delivery_date", "receiving_date", "cancel_reason"],
+                       "1.1fr 0.85fr 1.4fr 0.8fr 0.75fr 0.7fr 0.65fr 0.65fr 0.9fr 0.95fr 0.95fr 1.5fr"),
+        "cancelled":  (["invoice_no", "invoice_date", "customer_name", "town", "division", "distance_km", "no_of_cases", "gross_weight_kg", "invoice_value", "cancel_date", "cancel_reason"],
+                       "1.1fr 0.85fr 1.4fr 0.8fr 0.75fr 0.7fr 0.65fr 0.65fr 0.9fr 0.9fr 1.4fr"),
     }
     LABELS = {
         "invoice_no": "Invoice No", "depot": "Depot", "customer_name": "Customer", "town": "Town",
@@ -2311,7 +2956,8 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
         "gross_weight_kg": "Gross WT (KG)", "receiving_date": "Receiving Date",
         "vehicle_no": "Vehicle No", "vehicle_type": "Vehicle Type",
         "order_receiving_date": "Order Date", "payment_receiving_date": "Payment Date",
-        "agreed_tat": "Agreed TAT", "status": "Status",
+        "division": "Division", "distance_km": "Distance (KM)",
+        "status": "Status",
     }
     cols_show, _ = col_cfg.get(active, col_cfg["all"])
     # For HQ: inject depot column after invoice_no in every view
@@ -2369,6 +3015,12 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
                 elif c in ("invoice_date", "dispatch_date", "actual_delivery_date", "cancel_date",
                            "receiving_date", "order_receiving_date", "payment_receiving_date"):
                     rows_html += f'<td style="padding:8px 14px;color:#64748B;white-space:nowrap;">{_fd(_to_date(raw)) if raw and val!="—" else "—"}</td>'
+                elif c == "distance_km":
+                    try:
+                        _dkm = float(raw) if raw not in (None, "", "None", "nan") else 0
+                        rows_html += f'<td style="padding:8px 14px;color:#374151;">{"—" if _dkm == 0 else f"{int(_dkm)} km"}</td>'
+                    except Exception:
+                        rows_html += '<td style="padding:8px 14px;color:#9CA3AF;">—</td>'
                 elif c == "customer_name": rows_html += f'<td style="padding:8px 14px;"><b style="color:#0F172A;">{val}</b></td>'
                 else: rows_html += f'<td style="padding:8px 14px;color:#374151;">{val}</td>'
             rows_html += '</tr>'

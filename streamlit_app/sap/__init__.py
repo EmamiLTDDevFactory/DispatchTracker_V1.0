@@ -6,3 +6,5 @@ from .invoices_disp import get_dispatch_details, post_dispatch, DispatchDetail
 from .invoices_comp import get_completed, post_completed, CompletedInvoice
 from .invoices_ret  import get_returned, post_returned, ReturnedInvoice
 from .invoices_canc import get_cancelled, post_cancel, CancelledInvoice
+from .transport     import get_transporters
+from .credit        import get_ret_val

@@ -24,7 +24,7 @@ _PEND_FIELDS = [
     "order_receiving_date", "invoice_date", "payment_receiving_date",
     "no_of_cases", "gross_weight_kg", "invoice_value",
     "agreed_tat", "delay_dispatch", "distance_km",
-    "status",
+    "edd", "status",
 ]
 
 
@@ -35,7 +35,7 @@ class PendingInvoice:
     order_receiving_date = None; invoice_date = None;         payment_receiving_date = None
     no_of_cases: float = 0.0;   gross_weight_kg: float = 0.0; invoice_value: float = 0.0
     agreed_tat: int = 0;         delay_dispatch: int = 0;     distance_km: float = 0.0
-    status: str = "Pending"
+    edd = None;                  status: str = "Pending"
 
     def to_dict(self) -> dict:
         return {f: getattr(self, f) for f in _PEND_FIELDS}
@@ -60,6 +60,7 @@ def normalize(raw: dict) -> PendingInvoice:
     p.invoice_value          = float(raw.get("Netwr") or 0)
     p.agreed_tat             = int(raw.get("Tat") or 0)
     p.distance_km            = float(raw.get("Distz") or 0)
+    p.edd                    = _date(raw.get("Edd"))
     p.status                 = raw.get("Status", "") or "Pending"
     return p
 
@@ -67,4 +68,5 @@ def get_pending(email: str) -> list[PendingInvoice]:
     raw     = get_client().get(ENTITY["invoice_pend"], params={"$filter": f"Email eq '{email}'"})
     records = raw.get("results", raw) if isinstance(raw, dict) else raw
     return [normalize(r) for r in (records if isinstance(records, list) else [])]
+
 

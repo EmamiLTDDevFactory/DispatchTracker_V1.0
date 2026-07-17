@@ -47,6 +47,7 @@ def normalize(raw: dict) -> CancelledInvoice:
     c.gross_weight_kg = float(raw.get("GrossWt") or 0)
     c.invoice_value = float(raw.get("Netwr") or 0)
     c.invoice_date  = _date(raw.get("Fkdat"))
+    c.dispatch_date = _date(raw.get("DispatchDate"))
     c.cancel_reason = raw.get("CanRsn", "")
     c.cancel_date   = _date(raw.get("CanDate", ""))
     c.status        = raw.get("Status", "") or "Cancelled"
@@ -93,8 +94,9 @@ def post_cancel(invoice_no: str, werks: str, row_data: dict,
         "Netwr":  _n(row_data.get("invoice_value")),
         "CanRsn": cancel_reason,
     }
-    for _key, _src in (("Fkdat",   row_data.get("invoice_date")),
-                       ("CanDate", cancel_date)):
+    for _key, _src in (("Fkdat",        row_data.get("invoice_date")),
+                       ("DispatchDate", row_data.get("dispatch_date")),
+                       ("CanDate",      cancel_date)):
         _val = _d(_src)
         if _val:
             payload[_key] = _val

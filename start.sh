@@ -15,8 +15,7 @@ sleep 1
 echo "[app] Starting DIS Gateway on port $APP_PORT…"
 streamlit run streamlit_app/app.py \
     --server.port $APP_PORT \
-    --server.headless true \
-    --theme.base dark &
+    --server.headless true &
 APP_PID=$!
 
 echo ""
@@ -31,4 +30,4 @@ echo ""
 echo "Press Ctrl+C to stop."
 
 trap "kill $APP_PID 2>/dev/null; exit 0" SIGINT SIGTERM
-wait.
+wait $APP_PID
