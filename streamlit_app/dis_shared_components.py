@@ -2879,7 +2879,37 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
         BASE = _EXPORT_FIELDS.get(active, _EXPORT_FIELDS["all"])
         ec  = [c for c in BASE if c in act_df.columns]
         exp = act_df[ec].copy()
-        if "cancel_reason" in exp.columns:
+
+        # For returned: parse cancel_reason into individual columns
+        if active == "returned" and "cancel_reason" in exp.columns:
+            def _parse_ret_reason(v):
+                s = str(v).strip() if v and str(v).strip().lower() not in ("nan", "none", "") else ""
+                parts = {p.split(":", 1)[0].strip(): p.split(":", 1)[1].strip()
+                         for p in s.split("|") if ":" in p}
+                rt = ""
+                if s.startswith("FULL"):    rt = "Full Return"
+                elif s.startswith("PARTIAL"): rt = "Partial Return"
+                return {
+                    "return_type":    rt,
+                    "credit_note":    parts.get("Credit", ""),
+                    "sap_ret_date":   parts.get("SAP", ""),
+                    "pieces_returned": parts.get("Pieces", ""),
+                    "material_name":  parts.get("Mat", ""),
+                }
+            _ret_parsed = exp["cancel_reason"].apply(_parse_ret_reason).apply(pd.Series)
+            exp = exp.drop(columns=["cancel_reason"])
+            exp = pd.concat([exp, _ret_parsed], axis=1)
+            # Fetch RetVal for each unique credit note
+            _rv_exp = {}
+            for _cn in exp["credit_note"].dropna().unique():
+                if _cn and str(_cn).strip() not in ("", "—"):
+                    try:
+                        from sap import get_ret_val
+                        _rv_exp[_cn] = get_ret_val(str(_cn).strip())
+                    except Exception:
+                        _rv_exp[_cn] = ""
+            exp["ret_val"] = exp["credit_note"].map(lambda x: _rv_exp.get(str(x).strip(), "") if x else "")
+        elif "cancel_reason" in exp.columns:
             def _clean_reason(v):
                 s = str(v).strip() if v and str(v).strip().lower() not in ("nan", "none", "") else ""
                 if not s: return ""
@@ -2902,6 +2932,9 @@ def render_reports(df, depot_no="depot", read_only=False, ctx=None):
             "payment_receiving_date": "Payment Date",
             "total_delay": "Total Delay (Days)", "_delay": "Delay vs EDD (Days)",
             "status": "Status", "cancel_reason": "Reason", "cancel_date": "Cancel Date",
+            "return_type": "Return Type", "credit_note": "Credit Note",
+            "sap_ret_date": "SAP Return Date", "pieces_returned": "Pieces Returned",
+            "material_name": "Material Name", "ret_val": "Return Value",
         }, inplace=True)
         for dc_ in ["Invoice Date", "Dispatch Date", "Actual Delivery Date", "Cancel Date",
                     "Receiving Date", "Order Date", "Payment Date"]:
