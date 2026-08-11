@@ -95,10 +95,19 @@ Copy `.env.example` to `.env` and fill in values. The `.env` file must never be 
 
 | Variable        | Required | Description                                                                 |
 |-----------------|----------|-----------------------------------------------------------------------------|
-| `SAP_ODATA_URL` | Yes      | SAP OData base URL (e.g. `https://host/sap/opu/odata/sap/ZIT_DISP_INTL_ANALYTICS_SRV`) |
-| `SAP_USERNAME`  | Yes      | SAP technical user                                                          |
-| `SAP_PASSWORD`  | Yes      | SAP technical user password                                                 |
+| `SAP_BASE_URL` | Yes | Dispatch OData base URL (e.g. `http://emamidev.emami.local:8080/sap/opu/odata/sap/ZIT_DISP_INTL_ANALYTICS_SRV`) |
+| `AZURE_OAUTH_TOKEN_URL` | Yes | Entra tenant OAuth v2 token endpoint |
+| `AZURE_CLIENT_ID` | Yes | Application (client) ID for this DIS app |
+| `AZURE_CLIENT_SECRET` | Yes | Client secret for this DIS app; keep only in `.env`/Streamlit Secrets |
+| `AZURE_SCOPE` | Yes | SAP API resource scope, normally `api://<sap-api-app-id>/.default` |
+| `SAP_ODATA_URL` | No | Legacy alias for `SAP_BASE_URL`; used only if `SAP_BASE_URL` is unset |
+| `SAP_USERNAME` / `SAP_PASSWORD` | No | Legacy Basic Auth fallback; leave blank for OAuth |
 | `SAP_TIMEOUT`   | No       | HTTP request timeout in seconds (default: `30`)                             |
+| `SAP_CSRF_ENABLED` | No | Set `false` for an OAuth API gateway that does not expose SAP CSRF tokens |
+
+`python-dotenv` loads `.env` for local development. In Streamlit Community Cloud,
+set the same values as root-level entries in the app's Secrets settings; do not upload
+or commit a `.env` file.
 
 ---
 

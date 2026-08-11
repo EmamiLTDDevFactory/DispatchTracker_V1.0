@@ -80,7 +80,7 @@ def refresh_invoices(email: str) -> list:
             }]
         },
     }
-    raw = get_client().post(ENTITY["login"], payload)
+    raw = get_client().post(ENTITY["login"], payload, csrf=False)
     return [
         normalize_invoice(r)
         for r in raw.get("NAV_LoginToInv", {}).get("results", [])
@@ -132,7 +132,7 @@ def validate_otp(email: str, otp: str) -> LoginResult:
         },
     }
 
-    raw = get_client().post(ENTITY["login"], payload)
+    raw = get_client().post(ENTITY["login"], payload, csrf=False)
     return normalize_login_response(raw, fallback_email=email)
 
 
