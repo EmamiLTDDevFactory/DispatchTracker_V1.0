@@ -1,3 +1,7 @@
+import sys, pathlib
+_APP_DIR = str(pathlib.Path(__file__).parent.resolve())
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
 import streamlit as st
 import pandas as pd
 import os, datetime, math, re
