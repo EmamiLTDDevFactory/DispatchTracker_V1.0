@@ -1756,11 +1756,12 @@ def render_sap_dispatched(df, ctx=None):
 
     if ctx is not None:
         _chip = (f"📄 {_sel_inv}" if _sel_inv else None)
+        _chip_html = f'<span class="dt-abar-chip">{_chip}</span>' if _chip else '<span class="dt-abar-hint">Select an invoice to act on it</span>'
         ab0, ab1, ab2 = st.columns([5, 0.75, 0.75])
         with ab0:
             st.markdown(
                 f'<div class="dt-abar"><span class="dt-abar-lbl">{"Selected" if _chip else "Actions"}</span>'
-                f'{"<span class=\'dt-abar-chip\'>" + _chip + "</span>" if _chip else "<span class=\'dt-abar-hint\'>Select an invoice to act on it</span>"}'
+                f'{_chip_html}'
                 f'</div>', unsafe_allow_html=True)
         with ab1:
             if st.button("✓ Deliver", key="sap_ab_deliver", use_container_width=True, disabled=(_sel_inv is None)):
