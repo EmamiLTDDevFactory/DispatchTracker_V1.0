@@ -28,6 +28,10 @@ build/
 .DS_Store
 Thumbs.db
 
+# ── Node / React Native ────────────────────────────────
+node_modules/
+.expo/
+
 # ── Logs & temp ────────────────────────────────────────
 *.log
 *.tmp

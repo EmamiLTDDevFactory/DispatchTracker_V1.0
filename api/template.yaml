@@ -1,0 +1,36 @@
+Transform: AWS::Serverless-2016-10-31
+Description: SAM template to deploy the FastAPI app as a Lambda behind API Gateway
+Globals:
+  Function:
+    Timeout: 30
+
+Resources:
+  EmamiDisApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: emami-dis-api
+      Runtime: python3.11
+      Handler: main.handler
+      CodeUri: .
+      MemorySize: 512
+      Architectures:
+        - x86_64
+      Policies:
+        - AWSLambdaBasicExecutionRole
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+      Environment:
+        Variables:
+          # Override these values during deploy or in the Lambda console
+          # SAP_BASE_URL: "https://sap.example.com"
+          # OTHER_SECRET: "value"
+          EXAMPLE: "value"
+
+Outputs:
+  ApiUrl:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/"
