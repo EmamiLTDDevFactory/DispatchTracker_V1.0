@@ -16,9 +16,9 @@ import {
 
 const TOKEN_KEY = 'dis_session_token';
 
-// Set EXPO_PUBLIC_API_URL in mobile/.env, e.g. http://192.168.1.50:8000
-// (a phone can't resolve "localhost" as the dev machine's API server).
-export const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:8000';
+// Hardcoded API Base URL (just like MouldHealth config.ts)
+// This points to your deployed Node.js backend proxy
+export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net';
 
 export class ApiError extends Error {
   status: number;
