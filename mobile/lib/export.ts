@@ -7,6 +7,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
+import { Platform } from 'react-native';
 import { AnyInvoiceRow } from '@/types/models';
 import { fd, toDate } from '@/lib/format';
 
@@ -171,11 +172,16 @@ export async function exportReportToExcel(opts: {
   const worksheet = XLSX.utils.json_to_sheet(sheetRows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, type.slice(0, 31));
-  const base64 = XLSX.write(workbook, { type: 'base64', bookType: 'xlsx' });
-
   const stamp = new Date();
   const ymd = `${stamp.getFullYear()}${String(stamp.getMonth() + 1).padStart(2, '0')}${String(stamp.getDate()).padStart(2, '0')}`;
   const filename = `${depotNo}_${type}_${ymd}.xlsx`;
+
+  if (Platform.OS === 'web') {
+    XLSX.writeFile(workbook, filename);
+    return;
+  }
+
+  const base64 = XLSX.write(workbook, { type: 'base64', bookType: 'xlsx' });
   const fileUri = `${FileSystem.cacheDirectory}${filename}`;
 
   await FileSystem.writeAsStringAsync(fileUri, base64, { encoding: FileSystem.EncodingType.Base64 });
