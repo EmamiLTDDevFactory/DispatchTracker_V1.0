@@ -1,4 +1,8 @@
-﻿import * as storage from '@/lib/storage';
+/**
+ * Thin client for direct communication with SAP OData and Microsoft OAuth.
+ * Bypasses any Node.js proxy to connect directly from the frontend.
+ */
+import * as storage from '@/lib/storage';
 import {
   CancelledInvoice,
   CompletedInvoice,
@@ -33,7 +37,7 @@ export async function setToken(token: string | null): Promise<void> {
 // Format Date for SAP
 const formatSAPDate = (dateStr?: string | null): string | null => {
   if (!dateStr) return null;
-  return \\/Date()\\/;
+  return `\\/Date(${new Date(dateStr).getTime()})\\/`;
 };
 
 // Generic API Request (For GETs mostly, not for POST Actions that need CSRF)
@@ -45,7 +49,7 @@ async function requestSap<T>(path: string, options: RequestInit = {}): Promise<T
   };
 
   try {
-    const res = await fetch(${API_BASE_URL}, { ...options, headers });
+    const res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
     
     const bodyText = await res.text();
     let body: any = {};
@@ -69,7 +73,7 @@ async function requestSap<T>(path: string, options: RequestInit = {}): Promise<T
 // -------------------------------------------------------------------------
 
 export async function sendOtp(email: string): Promise<{ sent: boolean }> {
-  await requestSap(/OtpGenSet(Email='')?=json);
+  await requestSap(`/OtpGenSet(Email='${email}')?$format=json`);
   return { sent: true };
 }
 
@@ -77,20 +81,20 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
   const payload = {
     Email: email,
     Otp: otp,
-    Type: \"\",
-    Message: \"\",
-    Role: \"\",
-    Name: \"\",
-    PendNo: \"\",
-    RetNo: \"\",
-    CompNo: \"\",
-    CancNo: \"\",
-    DispNo: \"\",
-    NAV_LoginToDepot: { results: [{ Werks: \"\" }] },
+    Type: "",
+    Message: "",
+    Role: "",
+    Name: "",
+    PendNo: "",
+    RetNo: "",
+    CompNo: "",
+    CancNo: "",
+    DispNo: "",
+    NAV_LoginToDepot: { results: [{ Werks: "" }] },
     NAV_LoginToInv: {
         results: [{
-            Vbeln: \"\", Fkdat: null, Werks: \"\", Regio: \"\", Vtweg: \"\", Spart: \"\", Kunnr: \"\", Name1: \"\",
-            Bzirk: \"\", OrdErdat: null, OrdErzet: null, PayErdat: null, PayErzet: null,
+            Vbeln: "", Fkdat: null, Werks: "", Regio: "", Vtweg: "", Spart: "", Kunnr: "", Name1: "",
+            Bzirk: "", OrdErdat: null, OrdErzet: null, PayErdat: null, PayErzet: null,
             Fkimg: null, Netwr: null, GrossWt: null
         }]
     }
@@ -98,10 +102,10 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
 
   const headers: Record<string, string> = {
     'Accept': 'application/json',
-    'Content-Type': 'application/json',
+    'Content-Type': 'application/json'
   };
 
-  const res = await fetch(${API_BASE_URL}/LoginSet, {
+  const res = await fetch(`${API_BASE_URL}/LoginSet`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload)
@@ -116,8 +120,8 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
     throw new ApiError(raw.Message || 'Invalid OTP', 401);
   }
 
-  const roleMap: Record<string, any> = { \"D\": \"depot\", \"H\": \"hq\" };
-  const role = roleMap[raw.Role] || \"depot\";
+  const roleMap: Record<string, any> = { "D": "depot", "H": "hq" };
+  const role = roleMap[raw.Role] || "depot";
   await setToken(email);
 
   const invList = (raw.NAV_LoginToInv?.results || []).map(normalizeInvoice);
@@ -138,8 +142,8 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
     email: email,
     name: raw.Name || email,
     depots: werksList,
-    depot_number: werksList[0] || \"\",
-    depot_name: werksList[0] || \"\",
+    depot_number: werksList[0] || "",
+    depot_name: werksList[0] || "",
     sap_kpi: {
         pend_no: parseIntSafe(raw.PendNo),
         disp_no: parseIntSafe(raw.DispNo),
@@ -156,21 +160,21 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
 // -------------------------------------------------------------------------
 
 async function fetchInvoicesRaw(entitySet: string, email: string): Promise<Invoice[]> {
-  const res: any = await requestSap(/?=Email eq ''&=json);
+  const res: any = await requestSap(`/${entitySet}?$filter=Email eq '${email}'&$format=json`);
   const results = res.d?.results || [];
   return results.map(normalizeInvoice);
 }
 
 export async function refreshInvoices(): Promise<Invoice[]> {
   const email = await getToken();
-  if (!email) throw new ApiError(\"Not logged in\", 401);
+  if (!email) throw new ApiError("Not logged in", 401);
 
   const [pend, disp, comp, ret, canc] = await Promise.all([
-    fetchInvoicesRaw(\"InvoicePendSet\", email).catch(() => []),
-    fetchInvoicesRaw(\"InvoiceDispSet\", email).catch(() => []),
-    fetchInvoicesRaw(\"InvoiceCompSet\", email).catch(() => []),
-    fetchInvoicesRaw(\"InvoiceRetSet\", email).catch(() => []),
-    fetchInvoicesRaw(\"InvoiceCanSet\", email).catch(() => [])
+    fetchInvoicesRaw("InvoicePendSet", email).catch(() => []),
+    fetchInvoicesRaw("InvoiceDispSet", email).catch(() => []),
+    fetchInvoicesRaw("InvoiceCompSet", email).catch(() => []),
+    fetchInvoicesRaw("InvoiceRetSet", email).catch(() => []),
+    fetchInvoicesRaw("InvoiceCanSet", email).catch(() => [])
   ]);
 
   const mapStatus = (arr: Invoice[], status: string) => arr.map(i => ({ ...i, status }));
@@ -199,8 +203,8 @@ async function postSapAction(entitySet: string, payload: any): Promise<{ ok: tru
     'Accept': 'application/json',
     'Content-Type': 'application/json'
   };
-  
-  const res = await fetch(${API_BASE_URL}/, {
+
+  const res = await fetch(`${API_BASE_URL}/${entitySet}`, {
     method: 'POST',
     headers,
     body: JSON.stringify(payload)
@@ -208,7 +212,7 @@ async function postSapAction(entitySet: string, payload: any): Promise<{ ok: tru
 
   if (!res.ok) {
     const bodyText = await res.text();
-    let errMessage = Request failed (HTTP );
+    let errMessage = `Request failed (HTTP ${res.status})`;
     try {
       const body = JSON.parse(bodyText);
       if (body?.error?.message?.value) errMessage = body.error.message.value;
@@ -227,7 +231,7 @@ export const postDispatch = (body: DispatchPayload) => postSapAction('InvoiceDis
   VehicleNo: body.vehicle_no,
   VehicleType: body.vehicle_type,
   Transporter: body.transporter,
-  Fkimg: body.cases ? body.cases.toString() : \"\"
+  Fkimg: body.cases ? body.cases.toString() : ""
 });
 
 export interface CompletePayload { invoice_no: string; werks: string; row_data: object; actual_delivery_date: string; }
@@ -258,12 +262,12 @@ export const postCancel = (body: CancelPayload) => postSapAction('InvoiceCanSet'
 // -------------------------------------------------------------------------
 
 export const getTransporters = async (routeCode: string): Promise<string[]> => {
-  const res: any = await requestSap(/TransportSet?=Route eq ''&=json);
+  const res: any = await requestSap(`/TransportSet?$filter=Route eq '${encodeURIComponent(routeCode)}'&$format=json`);
   const results = res.d?.results || [];
   return results.map((r: any) => (r.Transporter || '').trim()).filter(Boolean);
 };
 
 export const getRetVal = async (creditNote: string): Promise<string> => {
-  const res: any = await requestSap(/CreditSet('')?=json);
+  const res: any = await requestSap(`/CreditSet('${encodeURIComponent(creditNote)}')?$format=json`);
   return res.d?.RetVal || '';
 };
