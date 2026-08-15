@@ -47,21 +47,21 @@ const client = wrapper(
 /*
    SAP CONFIG
 */
-const SAP_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
+const EXPO_PUBLIC_SAP_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
 
 /*
    OAUTH CONFIG & TOKEN MANAGER
 */
-const OAUTH_URL = 'https://login.microsoftonline.com/d016aebd-1f96-4dd1-a22b-eeb0201fb61e/oauth2/token?sap-client=100';
-const CLIENT_ID = '6225aa6f-d228-4127-8f88-81b08e2aca69';
-const CLIENT_SECRET = process.env.CLIENT_SECRET || '';
-const SCOPE = 'api://6225aa6f-d228-4127-8f88-81b08e2aca69/Sap.Odata.Access';
+const EXPO_PUBLIC_OAUTH_URL = 'https://login.microsoftonline.com/d016aebd-1f96-4dd1-a22b-eeb0201fb61e/oauth2/token?sap-client=100';
+const EXPO_PUBLIC_CLIENT_ID = '6225aa6f-d228-4127-8f88-81b08e2aca69';
+const EXPO_PUBLIC_CLIENT_SECRET = process.env.CLIENT_SECRET || '';
+const EXPO_PUBLIC_SCOPE = 'api://6225aa6f-d228-4127-8f88-81b08e2aca69/Sap.Odata.Access';
 
 let cachedToken = null;
 let tokenExpiration = null;
 
 async function getAccessToken() {
-    if (!OAUTH_URL) return ''; // Support basic auth or no auth if not configured
+    if (!EXPO_PUBLIC_OAUTH_URL) return ''; // Support basic auth or no auth if not configured
     if (cachedToken && tokenExpiration && Date.now() < tokenExpiration) {
         return cachedToken;
     }
@@ -70,12 +70,12 @@ async function getAccessToken() {
         console.log('\nFetching new OAuth Access Token from Microsoft...');
         const payload = new URLSearchParams({
             grant_type: 'client_credentials',
-            client_id: CLIENT_ID,
-            client_secret: CLIENT_SECRET,
-            scope: SCOPE
+            client_id: EXPO_PUBLIC_CLIENT_ID,
+            client_secret: EXPO_PUBLIC_CLIENT_SECRET,
+            scope: EXPO_PUBLIC_SCOPE
         });
 
-        const response = await axios.post(OAUTH_URL, payload.toString(), {
+        const response = await axios.post(EXPO_PUBLIC_OAUTH_URL, payload.toString(), {
             headers: {
                 'Content-Type': 'application/x-www-form-urlencoded'
             }
@@ -169,7 +169,7 @@ apiRouter.post("/auth/otp", async (req, res) => {
     try {
         const { email } = req.body;
         const accessToken = await getAccessToken();
-        const url = `${SAP_BASE_URL}/OtpGenSet(Email='${email}')?$format=json`;
+        const url = `${EXPO_PUBLIC_SAP_BASE_URL}/OtpGenSet(Email='${email}')?$format=json`;
 
         const response = await client.get(url, {
             headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
@@ -191,7 +191,7 @@ apiRouter.post("/auth/login", async (req, res) => {
         const accessToken = await getAccessToken();
 
         const tokenResponse = await client.get(
-            `${SAP_BASE_URL}/OtpGenSet?$format=json`,
+            `${EXPO_PUBLIC_SAP_BASE_URL}/OtpGenSet?$format=json`,
             { headers: { 'X-CSRF-Token': 'Fetch', 'Authorization': `Bearer ${accessToken}` } }
         );
         const csrfToken = tokenResponse.headers['x-csrf-token'];
@@ -219,7 +219,7 @@ apiRouter.post("/auth/login", async (req, res) => {
             }
         };
 
-        const response = await client.post(`${SAP_BASE_URL}/LoginSet`, payload, {
+        const response = await client.post(`${EXPO_PUBLIC_SAP_BASE_URL}/LoginSet`, payload, {
             headers: {
                 'X-CSRF-Token': csrfToken,
                 'Cookie': cookies,
@@ -280,7 +280,7 @@ apiRouter.post("/auth/login", async (req, res) => {
 // ── Invoice endpoints (using GET for fetching lists) ──
 async function fetchInvoicesRaw(entitySet, email) {
     const accessToken = await getAccessToken();
-    const url = `${SAP_BASE_URL}/${entitySet}?$filter=Email eq '${email}'&$format=json`;
+    const url = `${EXPO_PUBLIC_SAP_BASE_URL}/${entitySet}?$filter=Email eq '${email}'&$format=json`;
     const response = await client.get(url, {
         headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
     });
@@ -350,7 +350,7 @@ apiRouter.post("/actions/dispatch", async (req, res) => {
             Fkimg: cases ? cases.toString() : ""
         };
 
-        await client.post(`${SAP_BASE_URL}/InvoiceDispSet`, payload, {
+        await client.post(`${EXPO_PUBLIC_SAP_BASE_URL}/InvoiceDispSet`, payload, {
             headers: {
                 'X-CSRF-Token': csrfToken,
                 'Cookie': cookies,
@@ -385,7 +385,7 @@ apiRouter.post("/actions/complete", async (req, res) => {
             ActDelDate: formatSAPDate(actual_delivery_date)
         };
 
-        await client.post(`${SAP_BASE_URL}/InvoiceCompSet`, payload, {
+        await client.post(`${EXPO_PUBLIC_SAP_BASE_URL}/InvoiceCompSet`, payload, {
             headers: {
                 'X-CSRF-Token': csrfToken,
                 'Cookie': cookies,
@@ -403,7 +403,7 @@ apiRouter.post("/actions/return", async (req, res) => {
     try {
         const { invoice_no, werks, receiving_date, cancel_reason } = req.body;
         const accessToken = await getAccessToken();
-        const tokenResponse = await client.get(`${SAP_BASE_URL}/OtpGenSet?$format=json`, {
+        const tokenResponse = await client.get(`${EXPO_PUBLIC_SAP_BASE_URL}/OtpGenSet?$format=json`, {
             headers: { 'X-CSRF-Token': 'Fetch', 'Authorization': `Bearer ${accessToken}` }
         });
         const csrfToken = tokenResponse.headers['x-csrf-token'];
@@ -421,7 +421,7 @@ apiRouter.post("/actions/return", async (req, res) => {
             CanRsn: cancel_reason
         };
 
-        await client.post(`${SAP_BASE_URL}/InvoiceRetSet`, payload, {
+        await client.post(`${EXPO_PUBLIC_SAP_BASE_URL}/InvoiceRetSet`, payload, {
             headers: {
                 'X-CSRF-Token': csrfToken,
                 'Cookie': cookies,
@@ -439,7 +439,7 @@ apiRouter.post("/actions/cancel", async (req, res) => {
     try {
         const { invoice_no, werks, cancel_date, cancel_reason } = req.body;
         const accessToken = await getAccessToken();
-        const tokenResponse = await client.get(`${SAP_BASE_URL}/OtpGenSet?$format=json`, {
+        const tokenResponse = await client.get(`${EXPO_PUBLIC_SAP_BASE_URL}/OtpGenSet?$format=json`, {
             headers: { 'X-CSRF-Token': 'Fetch', 'Authorization': `Bearer ${accessToken}` }
         });
         const csrfToken = tokenResponse.headers['x-csrf-token'];
@@ -457,7 +457,7 @@ apiRouter.post("/actions/cancel", async (req, res) => {
             CanRsn: cancel_reason
         };
 
-        await client.post(`${SAP_BASE_URL}/InvoiceCanSet`, payload, {
+        await client.post(`${EXPO_PUBLIC_SAP_BASE_URL}/InvoiceCanSet`, payload, {
             headers: {
                 'X-CSRF-Token': csrfToken,
                 'Cookie': cookies,
@@ -476,7 +476,7 @@ apiRouter.get("/transport", async (req, res) => {
         const { route_code } = req.query;
         if (!route_code) return res.json([]);
         const accessToken = await getAccessToken();
-        const url = `${SAP_BASE_URL}/TransportSet?$filter=Route eq '${route_code}'&$format=json`;
+        const url = `${EXPO_PUBLIC_SAP_BASE_URL}/TransportSet?$filter=Route eq '${route_code}'&$format=json`;
         const response = await client.get(url, {
             headers: accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}
         });
