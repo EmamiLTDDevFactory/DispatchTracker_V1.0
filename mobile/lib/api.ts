@@ -15,13 +15,13 @@ import {
 import { normalizeInvoice } from './sapMapping';
 
 const TOKEN_KEY = 'dis_session_token';
-export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
+export const API_BASE_URL = process.env.EXPO_PUBLIC_SAP_BASE_URL || 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
 
 // Microsoft OAuth Configuration
-const OAUTH_URL = 'https://login.microsoftonline.com/d016aebd-1f96-4dd1-a22b-eeb0201fb61e/oauth2/token?sap-client=100';
-const CLIENT_ID = '6225aa6f-d228-4127-8f88-81b08e2aca69';
+const OAUTH_URL = process.env.EXPO_PUBLIC_OAUTH_URL || 'https://login.microsoftonline.com/d016aebd-1f96-4dd1-a22b-eeb0201fb61e/oauth2/token?sap-client=100';
+const CLIENT_ID = process.env.EXPO_PUBLIC_CLIENT_ID || '6225aa6f-d228-4127-8f88-81b08e2aca69';
 const CLIENT_SECRET = process.env.EXPO_PUBLIC_CLIENT_SECRET || '';
-const SCOPE = 'api://6225aa6f-d228-4127-8f88-81b08e2aca69/Sap.Odata.Access';
+const SCOPE = process.env.EXPO_PUBLIC_SCOPE || 'api://6225aa6f-d228-4127-8f88-81b08e2aca69/Sap.Odata.Access';
 
 export class ApiError extends Error {
   status: number;

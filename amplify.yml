@@ -6,6 +6,11 @@ applications:
         preBuild:
           commands:
             - npm install
+            - echo EXPO_PUBLIC_CLIENT_ID=$CLIENT_ID >> .env
+            - echo EXPO_PUBLIC_CLIENT_SECRET=$CLIENT_SECRET >> .env
+            - echo EXPO_PUBLIC_OAUTH_URL=$OAUTH_URL >> .env
+            - echo EXPO_PUBLIC_SAP_BASE_URL=$SAP_BASE_URL >> .env
+            - echo EXPO_PUBLIC_SCOPE=$SCOPE >> .env
         build:
           commands:
             - npx expo export --platform web
