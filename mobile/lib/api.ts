@@ -15,7 +15,7 @@ import {
 import { normalizeInvoice } from './sapMapping';
 
 const TOKEN_KEY = 'dis_session_token';
-export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NWQ/ZIT_DISP_INTL_ANALYTICS_SRV';
+export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGQ/ZIT_DISP_INTL_ANALYTICS_SRV';
 
 export class ApiError extends Error {
   status: number;
