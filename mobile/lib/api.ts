@@ -15,7 +15,7 @@ import {
 import { normalizeInvoice } from './sapMapping';
 
 const TOKEN_KEY = 'dis_session_token';
-export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
+export const API_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NWQ/ZIT_DISP_INTL_ANALYTICS_SRV';
 
 export class ApiError extends Error {
   status: number;
@@ -50,17 +50,17 @@ async function requestSap<T>(path: string, options: RequestInit = {}): Promise<T
 
   try {
     const res = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
-    
+
     const bodyText = await res.text();
     let body: any = {};
-    try { body = bodyText ? JSON.parse(bodyText) : {}; } catch {}
+    try { body = bodyText ? JSON.parse(bodyText) : {}; } catch { }
 
     if (!res.ok) {
       let errMessage = 'Request failed';
       if (body?.error?.message?.value) errMessage = body.error.message.value;
       throw new ApiError(errMessage, res.status);
     }
-    
+
     return body as T;
   } catch (error: any) {
     if (error instanceof ApiError) throw error;
@@ -92,11 +92,11 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
     DispNo: "",
     NAV_LoginToDepot: { results: [{ Werks: "" }] },
     NAV_LoginToInv: {
-        results: [{
-            Vbeln: "", Fkdat: null, Werks: "", Regio: "", Vtweg: "", Spart: "", Kunnr: "", Name1: "",
-            Bzirk: "", OrdErdat: null, OrdErzet: null, PayErdat: null, PayErzet: null,
-            Fkimg: null, Netwr: null, GrossWt: null
-        }]
+      results: [{
+        Vbeln: "", Fkdat: null, Werks: "", Regio: "", Vtweg: "", Spart: "", Kunnr: "", Name1: "",
+        Bzirk: "", OrdErdat: null, OrdErzet: null, PayErdat: null, PayErzet: null,
+        Fkimg: null, Netwr: null, GrossWt: null
+      }]
     }
   };
 
@@ -113,7 +113,7 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
 
   const bodyText = await res.text();
   let raw: any = {};
-  try { raw = JSON.parse(bodyText); } catch {}
+  try { raw = JSON.parse(bodyText); } catch { }
   raw = raw.d || raw;
 
   if (raw.Type === 'E') {
@@ -127,13 +127,13 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
   const invList = (raw.NAV_LoginToInv?.results || []).map(normalizeInvoice);
   let werksList = (raw.NAV_LoginToDepot?.results || []).map((r: any) => r.Werks).filter(Boolean);
   if (!werksList.length) {
-      werksList = Array.from(new Set(invList.map((inv: any) => inv.depot).filter(Boolean))).sort();
+    werksList = Array.from(new Set(invList.map((inv: any) => inv.depot).filter(Boolean))).sort();
   }
 
   const parseIntSafe = (val: any) => {
-      if (val === null || val === undefined || String(val).trim() === '') return null;
-      const p = parseInt(val, 10);
-      return isNaN(p) ? null : p;
+    if (val === null || val === undefined || String(val).trim() === '') return null;
+    const p = parseInt(val, 10);
+    return isNaN(p) ? null : p;
   };
 
   return {
@@ -145,11 +145,11 @@ export async function login(email: string, otp: string): Promise<LoginResponse> 
     depot_number: werksList[0] || "",
     depot_name: werksList[0] || "",
     sap_kpi: {
-        pend_no: parseIntSafe(raw.PendNo),
-        disp_no: parseIntSafe(raw.DispNo),
-        comp_no: parseIntSafe(raw.CompNo),
-        canc_no: parseIntSafe(raw.CancNo),
-        ret_no: parseIntSafe(raw.RetNo)
+      pend_no: parseIntSafe(raw.PendNo),
+      disp_no: parseIntSafe(raw.DispNo),
+      comp_no: parseIntSafe(raw.CompNo),
+      canc_no: parseIntSafe(raw.CancNo),
+      ret_no: parseIntSafe(raw.RetNo)
     },
     invoices: invList
   };
@@ -178,7 +178,7 @@ export async function refreshInvoices(): Promise<Invoice[]> {
   ]);
 
   const mapStatus = (arr: Invoice[], status: string) => arr.map(i => ({ ...i, status }));
-  
+
   return [
     ...mapStatus(pend, 'Pending'),
     ...mapStatus(disp, 'Dispatched'),
@@ -216,7 +216,7 @@ async function postSapAction(entitySet: string, payload: any): Promise<{ ok: tru
     try {
       const body = JSON.parse(bodyText);
       if (body?.error?.message?.value) errMessage = body.error.message.value;
-    } catch {}
+    } catch { }
     throw new ApiError(errMessage, res.status);
   }
   return { ok: true };

@@ -47,8 +47,8 @@ const client = wrapper(
 /*
    SAP CONFIG
 */
-const EXPO_PUBLIC_SAP_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
-
+//const EXPO_PUBLIC_SAP_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NGD/ZIT_DISP_INTL_ANALYTICS_SRV';
+const EXPO_PUBLIC_SAP_BASE_URL = 'https://emdcindpwebapp1-bag2gfhjd9d4gkh6.centralindia-01.azurewebsites.net/api/NWQ/ZIT_DISP_INTL_ANALYTICS_SRV';
 /*
    OAUTH CONFIG & TOKEN MANAGER
 */
